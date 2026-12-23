@@ -247,6 +247,21 @@ pub const VOCABULARY: &[PredicateSpec] = &[
         observe: "Check isatty(STDIN_FILENO); non-TTY agents hang if a command waits for interactive stdin.",
         kind: PredicateDomain::Bool,
     },
+    PredicateSpec {
+        name: "app.demo_mode",
+        observe: "Check NEXT_PUBLIC_DEMO / server demo mode configuration.",
+        kind: PredicateDomain::Bool,
+    },
+    PredicateSpec {
+        name: "app.search_configured",
+        observe: "Check whether Meilisearch / search index backend is configured.",
+        kind: PredicateDomain::Bool,
+    },
+    PredicateSpec {
+        name: "queue.job_exists",
+        observe: "Check whether the target job/prompt ID exists in the active or pending queue.",
+        kind: PredicateDomain::Bool,
+    },
 ];
 
 pub fn validate_predicate(name: &str, value: &Value) -> bool {

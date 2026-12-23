@@ -1,0 +1,598 @@
+{
+  "dsl_version": "0.1",
+  "app": "ffmpeg",
+  "commit": "dfcf3ed",
+  "frontends": [
+    "c-cli"
+  ],
+  "summary": {
+    "total_entry_points": 4,
+    "total_actions": 4,
+    "mapped_actions": 2,
+    "partial_actions": 2,
+    "not_mapped_surfaces": 0,
+    "actions_with_irreversible_effects": 2,
+    "total_unknowns": 2
+  },
+  "source_hashes": {
+    "fftools/ffmpeg_demux.c": "9b23060607fe0004b8698b54788b4f0589e536f3b703d82b1c0296f95899c671",
+    "fftools/ffmpeg_mux.c": "d36c78b142f1657445f33b42e93ce03c82e72fd8bc8961c585567d2bbf798899",
+    "fftools/ffmpeg_mux_init.c": "1ea7c7c39a9bc954808dbb2d16f316a16876599bfeada8cc94e07cea928a4575",
+    "fftools/ffmpeg_opt.c": "8b1b6e7b9a7836720d2112b07e60a68f31d2dd117a145a6e569447ce8122d010",
+    "fftools/ffplay.c": "a3bba0a1747aef03a977caa4ae3d8ebecddb010ae7298efab19221738550f0b2",
+    "fftools/ffprobe.c": "66c995eebd4c0cefcbf9f57ea6e41904028c8fea46aeeb3ed520c2dedc3a8bdc"
+  },
+  "actions": [
+    {
+      "dsl_version": "0.1",
+      "app": "ffmpeg",
+      "commit": "dfcf3ed",
+      "action": "cli.ffmpeg",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "ffmpeg",
+          "event": "exec",
+          "evidence": [
+            "fftools/ffmpeg_opt.c:1418",
+            "fftools/ffmpeg_opt.c:1588"
+          ],
+          "role": "c_cli_binary",
+          "label": "C CLI binary (flags: -ab, -abort_on, -ac, -accurate_seek, -acodec, -af, -aframes, -an, -apad, -apply_cropping, -apre, -aq, -ar, -aspect, -atag, -attach, -auto_conversion_filters, -autorotate, -autoscale, -b, -benchmark, -benchmark_all, -bitexact, -bits_per_raw_sample, -bsf, -c, -canvas_size, -ch_layout, -channel_layout, -chroma_intra_matrix, -codec, -content_light, -copy_unknown, -copyinkf, -copypriorss, -copytb, -copyts, -dcodec, -debug_ts, -dec, -dframes, -discard, -display_hflip, -display_rotation, -display_vflip, -disposition, -dn, -drop_changed, -dts_delta_threshold, -dts_error_threshold, -dump, -dump_attachment, -enc_time_base, -f, -filter, -filter_buffered_frames, -filter_complex, -filter_complex_threads, -filter_hw_device, -filter_threads, -find_stream_info, -fix_sub_duration, -fix_sub_duration_heartbeat, -force_fps, -force_key_frames, -fpre, -fps_mode, -fpsmax, -frame_drop_threshold, -frames, -fs, -guess_layout_max, -hex, -hwaccel, -hwaccel_device, -hwaccel_output_format, -hwaccels, -i, -ignore_unknown, -init_hw_device, -inter_matrix, -intra_matrix, -isync, -itsoffset, -itsscale, -keep_metadata, -lavfi, -map, -map_chapters, -map_metadata, -mastering_display, -max_error_rate, -max_muxing_queue_size, -metadata, -muxdelay, -muxing_queue_data_threshold, -muxpreload, -n, -nostdin, -pass, -passlogfile, -pix_fmt, -pre, -print_graphs, -print_graphs_file, -print_graphs_format, -profile, -program, -progress, -q, -qscale, -qsv_device, -r, -rc_override, -re, -readrate, -readrate_catchup, -readrate_initial_burst, -recast_media, -reinit_filter, -reinit_opts, -s, -sample_fmt, -scodec, -sdp_file, -seek_timestamp, -shortest, -shortest_buf_duration, -sn, -spre, -ss, -sseof, -stag, -start_at_zero, -stats, -stats_enc_post, -stats_enc_post_fmt, -stats_enc_pre, -stats_enc_pre_fmt, -stats_mux_pre, -stats_mux_pre_fmt, -stats_period, -stdin, -stereo3d, -stream_group, -stream_loop, -streamid, -t, -tag, -target, -thread_queue_size, -time_base, -timecode, -timelimit, -timestamp, -to, -vaapi_device, -vcodec, -vf, -vframes, -vn, -vpre, -vstats, -vstats_file, -vstats_version, -vtag, -xerror, -y)",
+          "context": "c-cli"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop_1",
+          "guards": [
+            {
+              "predicate": "cli.output_kind",
+              "value": "null",
+              "evidence": "fftools/ffmpeg_opt.c:1591",
+              "raw_expr": "-f null"
+            }
+          ],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        },
+        {
+          "id": "created",
+          "guards": [
+            {
+              "predicate": "cli.output_kind",
+              "value": "file",
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "file muxer output"
+            },
+            {
+              "predicate": "os.path_exists",
+              "value": false,
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "output does not exist"
+            }
+          ],
+          "effects": [
+            {
+              "op": "CREATE",
+              "target": "fs:<out>",
+              "reversible": "no",
+              "timing": {
+                "when": "immediate",
+                "atomicity": "non_transactional_side_effect",
+                "on_cancel": "leaves_partial_output"
+              },
+              "evidence": [
+                "fftools/ffmpeg_demux.c:2279",
+                "fftools/ffmpeg_mux.c:534",
+                "fftools/ffmpeg_mux_init.c:182",
+                "fftools/ffmpeg_mux_init.c:3763",
+                "fftools/ffmpeg_opt.c:1549"
+              ],
+              "scope": "single",
+              "detail": "creates new output file via avio_open/write; partial output on cancel"
+            }
+          ],
+          "outcome": "mutated",
+          "evidence": [
+            "fftools/ffmpeg_demux.c:2279"
+          ]
+        },
+        {
+          "id": "noop_2",
+          "guards": [
+            {
+              "predicate": "cli.output_kind",
+              "value": "file",
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "file muxer output"
+            },
+            {
+              "predicate": "os.path_exists",
+              "value": true,
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "output already exists"
+            },
+            {
+              "predicate": "cli.interactive",
+              "value": true,
+              "evidence": "fftools/ffmpeg_opt.c:859",
+              "raw_expr": "prompt overwrite mode"
+            },
+            {
+              "predicate": "cli.overwrite_mode",
+              "value": "prompt",
+              "evidence": "fftools/ffmpeg_opt.c:859",
+              "raw_expr": "no -y / -n flag"
+            },
+            {
+              "predicate": "cli.stdin_tty",
+              "value": false,
+              "evidence": "fftools/ffmpeg_opt.c:1692",
+              "raw_expr": "-nostdin or !isatty(0)"
+            }
+          ],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        },
+        {
+          "id": "noop_3",
+          "guards": [
+            {
+              "predicate": "cli.output_kind",
+              "value": "file",
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "file muxer output"
+            },
+            {
+              "predicate": "os.path_exists",
+              "value": true,
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "output already exists"
+            },
+            {
+              "predicate": "cli.interactive",
+              "value": true,
+              "evidence": "fftools/ffmpeg_opt.c:859",
+              "raw_expr": "prompt overwrite mode"
+            },
+            {
+              "predicate": "cli.overwrite_mode",
+              "value": "prompt",
+              "evidence": "fftools/ffmpeg_opt.c:859",
+              "raw_expr": "no -y / -n flag"
+            },
+            {
+              "predicate": "cli.stdin_tty",
+              "value": true,
+              "evidence": "fftools/ffmpeg_opt.c:1692",
+              "raw_expr": "interactive TTY stdin"
+            },
+            {
+              "predicate": "user.confirm_dialog",
+              "value": "cancelled",
+              "evidence": "fftools/ffmpeg_opt.c:859",
+              "raw_expr": "prompt response != y"
+            }
+          ],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        },
+        {
+          "id": "completed_1",
+          "guards": [
+            {
+              "predicate": "cli.output_kind",
+              "value": "file",
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "file muxer output"
+            },
+            {
+              "predicate": "os.path_exists",
+              "value": true,
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "output already exists"
+            },
+            {
+              "predicate": "cli.interactive",
+              "value": true,
+              "evidence": "fftools/ffmpeg_opt.c:859",
+              "raw_expr": "prompt overwrite mode"
+            },
+            {
+              "predicate": "cli.overwrite_mode",
+              "value": "prompt",
+              "evidence": "fftools/ffmpeg_opt.c:859",
+              "raw_expr": "no -y / -n flag"
+            },
+            {
+              "predicate": "cli.stdin_tty",
+              "value": true,
+              "evidence": "fftools/ffmpeg_opt.c:1692",
+              "raw_expr": "interactive TTY stdin"
+            },
+            {
+              "predicate": "user.confirm_dialog",
+              "value": "accepted",
+              "evidence": "fftools/ffmpeg_opt.c:859",
+              "raw_expr": "prompt response == y"
+            }
+          ],
+          "effects": [
+            {
+              "op": "UPDATE",
+              "target": "fs:<out>",
+              "reversible": "no",
+              "timing": {
+                "when": "immediate",
+                "atomicity": "non_transactional_side_effect",
+                "on_cancel": "leaves_partial_output"
+              },
+              "evidence": [
+                "fftools/ffmpeg_demux.c:2279",
+                "fftools/ffmpeg_mux.c:534",
+                "fftools/ffmpeg_mux_init.c:182",
+                "fftools/ffmpeg_mux_init.c:3763",
+                "fftools/ffmpeg_opt.c:1549",
+                "fftools/ffmpeg_opt.c:859"
+              ],
+              "scope": "single",
+              "detail": "overwrites existing output after interactive stdin confirmation; partial output on cancel"
+            }
+          ],
+          "outcome": "mutated",
+          "evidence": [
+            "fftools/ffmpeg_demux.c:2279"
+          ]
+        },
+        {
+          "id": "rejected_1",
+          "guards": [
+            {
+              "predicate": "cli.output_kind",
+              "value": "file",
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "file muxer output"
+            },
+            {
+              "predicate": "os.path_exists",
+              "value": true,
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "output already exists"
+            },
+            {
+              "predicate": "cli.interactive",
+              "value": true,
+              "evidence": "fftools/ffmpeg_opt.c:859",
+              "raw_expr": "prompt overwrite mode"
+            },
+            {
+              "predicate": "cli.overwrite_mode",
+              "value": "never",
+              "evidence": "fftools/ffmpeg_opt.c:1597",
+              "raw_expr": "-n flag"
+            }
+          ],
+          "effects": [
+            {
+              "op": "REJECTED",
+              "target": "fs:<out>",
+              "reversible": "yes",
+              "timing": {
+                "when": "immediate"
+              },
+              "evidence": [
+                "fftools/ffmpeg_opt.c:1597",
+                "fftools/ffmpeg_demux.c:2279"
+              ],
+              "scope": "single",
+              "detail": "never overwrite (-n) when output already exists; no write performed"
+            }
+          ],
+          "outcome": "rejected",
+          "evidence": [
+            "fftools/ffmpeg_opt.c:1597"
+          ]
+        },
+        {
+          "id": "rejected_2",
+          "guards": [
+            {
+              "predicate": "cli.output_kind",
+              "value": "file",
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "file muxer output"
+            },
+            {
+              "predicate": "os.path_exists",
+              "value": true,
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "output already exists"
+            },
+            {
+              "predicate": "cli.interactive",
+              "value": false,
+              "evidence": "fftools/ffmpeg_opt.c:1594",
+              "raw_expr": "non-interactive overwrite mode"
+            },
+            {
+              "predicate": "cli.overwrite_mode",
+              "value": "never",
+              "evidence": "fftools/ffmpeg_opt.c:1597",
+              "raw_expr": "-n flag"
+            }
+          ],
+          "effects": [
+            {
+              "op": "REJECTED",
+              "target": "fs:<out>",
+              "reversible": "yes",
+              "timing": {
+                "when": "immediate"
+              },
+              "evidence": [
+                "fftools/ffmpeg_opt.c:1597",
+                "fftools/ffmpeg_demux.c:2279"
+              ],
+              "scope": "single",
+              "detail": "never overwrite (-n) when output already exists; no write performed"
+            }
+          ],
+          "outcome": "rejected",
+          "evidence": [
+            "fftools/ffmpeg_opt.c:1597"
+          ]
+        },
+        {
+          "id": "completed_2",
+          "guards": [
+            {
+              "predicate": "cli.output_kind",
+              "value": "file",
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "file muxer output"
+            },
+            {
+              "predicate": "os.path_exists",
+              "value": true,
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "output already exists"
+            },
+            {
+              "predicate": "cli.interactive",
+              "value": false,
+              "evidence": "fftools/ffmpeg_opt.c:1594",
+              "raw_expr": "non-interactive overwrite mode"
+            },
+            {
+              "predicate": "cli.overwrite_mode",
+              "value": "force",
+              "evidence": "fftools/ffmpeg_opt.c:1594",
+              "raw_expr": "-y flag"
+            }
+          ],
+          "effects": [
+            {
+              "op": "UPDATE",
+              "target": "fs:<out>",
+              "reversible": "no",
+              "timing": {
+                "when": "immediate",
+                "atomicity": "non_transactional_side_effect",
+                "on_cancel": "leaves_partial_output"
+              },
+              "evidence": [
+                "fftools/ffmpeg_demux.c:2279",
+                "fftools/ffmpeg_mux.c:534",
+                "fftools/ffmpeg_mux_init.c:182",
+                "fftools/ffmpeg_mux_init.c:3763",
+                "fftools/ffmpeg_opt.c:1549",
+                "fftools/ffmpeg_opt.c:1594"
+              ],
+              "scope": "single",
+              "detail": "silent irreversible overwrite (-y); partial output on cancel"
+            }
+          ],
+          "outcome": "mutated",
+          "evidence": [
+            "fftools/ffmpeg_demux.c:2279"
+          ]
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "ffmpeg",
+      "commit": "dfcf3ed",
+      "action": "cli.ffmpeg.stream",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "ffmpeg",
+          "event": "exec",
+          "evidence": [
+            "fftools/ffmpeg_opt.c:1418",
+            "fftools/ffmpeg_opt.c:1588"
+          ],
+          "role": "c_cli_binary",
+          "label": "C CLI binary (flags: -ab, -abort_on, -ac, -accurate_seek, -acodec, -af, -aframes, -an, -apad, -apply_cropping, -apre, -aq, -ar, -aspect, -atag, -attach, -auto_conversion_filters, -autorotate, -autoscale, -b, -benchmark, -benchmark_all, -bitexact, -bits_per_raw_sample, -bsf, -c, -canvas_size, -ch_layout, -channel_layout, -chroma_intra_matrix, -codec, -content_light, -copy_unknown, -copyinkf, -copypriorss, -copytb, -copyts, -dcodec, -debug_ts, -dec, -dframes, -discard, -display_hflip, -display_rotation, -display_vflip, -disposition, -dn, -drop_changed, -dts_delta_threshold, -dts_error_threshold, -dump, -dump_attachment, -enc_time_base, -f, -filter, -filter_buffered_frames, -filter_complex, -filter_complex_threads, -filter_hw_device, -filter_threads, -find_stream_info, -fix_sub_duration, -fix_sub_duration_heartbeat, -force_fps, -force_key_frames, -fpre, -fps_mode, -fpsmax, -frame_drop_threshold, -frames, -fs, -guess_layout_max, -hex, -hwaccel, -hwaccel_device, -hwaccel_output_format, -hwaccels, -i, -ignore_unknown, -init_hw_device, -inter_matrix, -intra_matrix, -isync, -itsoffset, -itsscale, -keep_metadata, -lavfi, -map, -map_chapters, -map_metadata, -mastering_display, -max_error_rate, -max_muxing_queue_size, -metadata, -muxdelay, -muxing_queue_data_threshold, -muxpreload, -n, -nostdin, -pass, -passlogfile, -pix_fmt, -pre, -print_graphs, -print_graphs_file, -print_graphs_format, -profile, -program, -progress, -q, -qscale, -qsv_device, -r, -rc_override, -re, -readrate, -readrate_catchup, -readrate_initial_burst, -recast_media, -reinit_filter, -reinit_opts, -s, -sample_fmt, -scodec, -sdp_file, -seek_timestamp, -shortest, -shortest_buf_duration, -sn, -spre, -ss, -sseof, -stag, -start_at_zero, -stats, -stats_enc_post, -stats_enc_post_fmt, -stats_enc_pre, -stats_enc_pre_fmt, -stats_mux_pre, -stats_mux_pre_fmt, -stats_period, -stdin, -stereo3d, -stream_group, -stream_loop, -streamid, -t, -tag, -target, -thread_queue_size, -time_base, -timecode, -timelimit, -timestamp, -to, -vaapi_device, -vcodec, -vf, -vframes, -vn, -vpre, -vstats, -vstats_file, -vstats_version, -vtag, -xerror, -y)",
+          "context": "c-cli"
+        }
+      ],
+      "branches": [
+        {
+          "id": "completed_1",
+          "guards": [
+            {
+              "predicate": "cli.output_kind",
+              "value": "stream",
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "network URL / stream muxer"
+            }
+          ],
+          "effects": [
+            {
+              "op": "PUBLISH",
+              "target": "net:stream/<url>",
+              "reversible": "no",
+              "timing": {
+                "when": "immediate",
+                "atomicity": "non_transactional_side_effect",
+                "on_cancel": "leaves_partial_output"
+              },
+              "evidence": [
+                "fftools/ffmpeg_demux.c:2279",
+                "fftools/ffmpeg_mux.c:534",
+                "fftools/ffmpeg_mux_init.c:182",
+                "fftools/ffmpeg_mux_init.c:3763",
+                "fftools/ffmpeg_opt.c:1549"
+              ],
+              "scope": "global",
+              "detail": "avio_open/avio_open2 network stream output"
+            }
+          ],
+          "outcome": "mutated",
+          "evidence": [
+            "fftools/ffmpeg_demux.c:2279"
+          ]
+        },
+        {
+          "id": "completed_2",
+          "guards": [
+            {
+              "predicate": "cli.output_kind",
+              "value": "stdout",
+              "evidence": "fftools/ffmpeg_demux.c:2279",
+              "raw_expr": "stdout pipe output"
+            }
+          ],
+          "effects": [
+            {
+              "op": "PUBLISH",
+              "target": "net:stream/<url>",
+              "reversible": "no",
+              "timing": {
+                "when": "immediate",
+                "atomicity": "non_transactional_side_effect",
+                "on_cancel": "leaves_partial_output"
+              },
+              "evidence": [
+                "fftools/ffmpeg_demux.c:2279",
+                "fftools/ffmpeg_mux.c:534",
+                "fftools/ffmpeg_mux_init.c:182",
+                "fftools/ffmpeg_mux_init.c:3763",
+                "fftools/ffmpeg_opt.c:1549"
+              ],
+              "scope": "session",
+              "detail": "stdout stream pipe output"
+            }
+          ],
+          "outcome": "mutated",
+          "evidence": [
+            "fftools/ffmpeg_demux.c:2279"
+          ]
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "ffmpeg",
+      "commit": "dfcf3ed",
+      "action": "cli.ffplay",
+      "status": "PARTIAL",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "ffplay",
+          "event": "exec",
+          "evidence": [
+            "fftools/ffplay.c:4455"
+          ],
+          "role": "c_cli_binary",
+          "label": "C CLI binary (flags: -acodec, -af, -alwaysontop, -an, -ast, -autoexit, -autorotate, -bytes, -codec, -drp, -enable_vulkan, -exitonkeydown, -exitonmousedown, -f, -fast, -filter_threads, -find_stream_info, -framedrop, -fs, -genpts, -hwaccel, -i, -infbuf, -left, -loop, -lowres, -noborder, -nodisp, -rdftspeed, -scodec, -seek_interval, -showmode, -sn, -ss, -sst, -stats, -sync, -t, -top, -vcodec, -vf, -video_bg, -vn, -volume, -vst, -vulkan_params, -window_title, -x, -y)",
+          "context": "c-cli"
+        }
+      ],
+      "branches": [
+        {
+          "id": "completed",
+          "guards": [],
+          "effects": [
+            {
+              "op": "UNKNOWN_EFFECT",
+              "target": "cli:ffplay",
+              "reversible": "unknown",
+              "timing": {
+                "when": "immediate"
+              },
+              "evidence": [
+                "fftools/ffplay.c:4455"
+              ],
+              "scope": "unknown",
+              "detail": "CLI options discovered without statically recognized I/O sink"
+            }
+          ],
+          "outcome": "mutated",
+          "evidence": [
+            "fftools/ffplay.c:4455"
+          ]
+        }
+      ],
+      "unknown_count": 1
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "ffmpeg",
+      "commit": "dfcf3ed",
+      "action": "cli.ffprobe",
+      "status": "PARTIAL",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "ffprobe",
+          "event": "exec",
+          "evidence": [
+            "fftools/ffprobe.c:3501"
+          ],
+          "role": "c_cli_binary",
+          "label": "C CLI binary (flags: -analyze_frames, -bitexact, -byte_binary_prefix, -c, -codec, -count_frames, -count_packets, -data_dump_format, -f, -find_stream_info, -i, -o, -of, -output_format, -prefix, -pretty, -print_filename, -print_format, -private, -read_intervals, -sections, -select_streams, -sexagesimal, -show_chapters, -show_data, -show_data_hash, -show_entries, -show_error, -show_format, -show_frames, -show_library_versions, -show_log, -show_optional_fields, -show_packets, -show_pixel_formats, -show_private_data, -show_program_version, -show_programs, -show_stream_groups, -show_streams, -show_versions, -unit)",
+          "context": "c-cli"
+        }
+      ],
+      "branches": [
+        {
+          "id": "completed",
+          "guards": [],
+          "effects": [
+            {
+              "op": "UNKNOWN_EFFECT",
+              "target": "cli:ffprobe",
+              "reversible": "unknown",
+              "timing": {
+                "when": "immediate"
+              },
+              "evidence": [
+                "fftools/ffprobe.c:3501"
+              ],
+              "scope": "unknown",
+              "detail": "CLI options discovered without statically recognized I/O sink"
+            }
+          ],
+          "outcome": "mutated",
+          "evidence": [
+            "fftools/ffprobe.c:3501"
+          ]
+        }
+      ],
+      "unknown_count": 1
+    }
+  ],
+  "not_mapped": []
+}

@@ -58,20 +58,73 @@ impl LanguageFrontend for CCliFrontend {
                 .unwrap_or_else(|| "main.c".into()),
         };
 
-        // Group `fftools/*.c` under `"ffmpeg"`; root/`src/` files under their `<stem>`.
+        // Group `fftools/` by binary prefix (`ffmpeg`, `ffprobe`, `ffplay`), skipping shared helpers
+        // (`cmdutils.c`, `opt_common.c`, etc.); group root/`src/` files by `<stem>`.
         let mut groups: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        let mut raw_by_rel: BTreeMap<String, (String, String)> = BTreeMap::new(); // rel -> (cleaned, raw)
+        let mut helper_rels: BTreeSet<String> = BTreeSet::new();
+
         for path in files {
             let rel_path = path.strip_prefix(repo_root).unwrap_or(&path);
             let rel = normalize_rel_path(rel_path);
             let raw = fs::read_to_string(&path)
                 .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-            let tool = infer_tool_name(rel_path);
+            let Some(tool) = infer_tool_name(rel_path) else {
+                continue;
+            };
+            if !rel.starts_with("fftools/") {
+                let cleaned = strip_c_comments(&raw);
+                let masked = mask_c_literals(&cleaned);
+                if !has_main_definition(&cleaned, &masked) && !has_cli_signature(&masked) {
+                    helper_rels.insert(rel.clone());
+                }
+                raw_by_rel.insert(rel.clone(), (cleaned, raw.clone()));
+            }
             groups.entry(tool).or_default().push((rel, raw));
         }
 
         for (tool, mut units) in groups {
             units.sort_by(|a, b| a.0.cmp(&b.0));
-            let scan = scan_tool_units(&tool, &units);
+            let is_fftools = units.first().is_some_and(|(r, _)| r.starts_with("fftools/"));
+            // Skip standalone library/helper units that have no main() and no CLI option table.
+            if !is_fftools && units.iter().all(|(r, _)| helper_rels.contains(r)) {
+                continue;
+            }
+            // Pull in 1-hop sibling helper `.c` files referenced via `#include "<name>.h"`.
+            let mut scan_units = units.clone();
+            if !is_fftools {
+                let mut seen: BTreeSet<String> = units.iter().map(|(r, _)| r.clone()).collect();
+                let mut extra = Vec::new();
+                for (rel, _) in &units {
+                    if let Some((cleaned, _)) = raw_by_rel.get(rel) {
+                        let parent = Path::new(rel).parent();
+                        for header in collect_local_includes(cleaned) {
+                            let Some(stem) = header.strip_suffix(".h") else {
+                                continue;
+                            };
+                            if stem.contains("..") {
+                                continue;
+                            }
+                            let candidate_path = match parent {
+                                Some(dir) if !dir.as_os_str().is_empty() => {
+                                    dir.join(format!("{stem}.c"))
+                                }
+                                _ => PathBuf::from(format!("{stem}.c")),
+                            };
+                            let cand_rel = normalize_rel_path(&candidate_path);
+                            if helper_rels.contains(&cand_rel)
+                                && seen.insert(cand_rel.clone())
+                                && let Some((_, helper_raw)) = raw_by_rel.get(&cand_rel)
+                            {
+                                extra.push((cand_rel, helper_raw.clone()));
+                            }
+                        }
+                    }
+                }
+                extra.sort_by(|a, b| a.0.cmp(&b.0));
+                scan_units.extend(extra);
+            }
+            let scan = scan_tool_units(&tool, &scan_units);
             if scan.is_empty() {
                 continue;
             }
@@ -126,16 +179,64 @@ fn collect_c_files(repo_root: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn infer_tool_name(rel_path: &Path) -> String {
+fn infer_tool_name(rel_path: &Path) -> Option<String> {
     let rel = normalize_rel_path(rel_path);
-    if rel.starts_with("fftools/") {
-        return "ffmpeg".into();
-    }
     let stem = rel_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("cli_tool");
-    sanitize_id(stem)
+    if rel.starts_with("fftools/") {
+        if stem == "ffmpeg" || stem.starts_with("ffmpeg_") {
+            return Some("ffmpeg".into());
+        }
+        if stem == "ffprobe" || stem.starts_with("ffprobe_") {
+            return Some("ffprobe".into());
+        }
+        if stem == "ffplay" || stem.starts_with("ffplay_") {
+            return Some("ffplay".into());
+        }
+        return None;
+    }
+    Some(sanitize_id(stem))
+}
+
+fn has_main_definition(cleaned: &str, masked: &str) -> bool {
+    for pos in find_call_positions(masked, "main") {
+        let Some((_, after)) = extract_call_args(cleaned, pos) else {
+            continue;
+        };
+        if is_function_definition(masked, pos, after) {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_local_includes(cleaned: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in cleaned.lines() {
+        let trimmed = line.trim_start();
+        let Some(rest) = trimmed.strip_prefix('#') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(after_inc) = rest.strip_prefix("include") else {
+            continue;
+        };
+        if !after_inc.starts_with(|c: char| c.is_ascii_whitespace() || c == '"') {
+            continue;
+        }
+        if let Some(start) = after_inc.find('"') {
+            let tail = &after_inc[start + 1..];
+            if let Some(end) = tail.find('"') {
+                let header = tail[..end].trim();
+                if !header.is_empty() {
+                    out.push(header.to_string());
+                }
+            }
+        }
+    }
+    out
 }
 
 fn sanitize_id(s: &str) -> String {
@@ -714,6 +815,11 @@ fn extract_option_table_entries(
                 && let Some(opt_name) = parse_c_string_literal(first)
                 && !opt_name.is_empty()
             {
+                // Skip undocumented GNU internal test hooks (`{"-presume-input-tty", ...}`).
+                if long_style == FlagStyle::GnuLong && opt_name.starts_with('-') {
+                    i = close + 1;
+                    continue;
+                }
                 let line = line_number_at(cleaned, i);
                 let ev = format!("{rel}:{line}");
                 let style = if opt_name.len() == 1 {
@@ -721,6 +827,12 @@ fn extract_option_table_entries(
                 } else {
                     long_style
                 };
+                // In FFmpeg, `{ "stdin", OPT_TYPE_BOOL, ... }` automatically accepts `-nostdin`.
+                let is_bool_stdin = long_style == FlagStyle::FfmpegOption
+                    && opt_name == "stdin"
+                    && fields
+                        .get(1)
+                        .is_some_and(|t| contains_ident(t, "OPT_TYPE_BOOL") || contains_ident(t, "OPT_BOOL"));
                 flags
                     .entry(opt_name.clone())
                     .or_insert_with(|| DiscoveredFlag {
@@ -728,6 +840,15 @@ fn extract_option_table_entries(
                         style,
                         evidence: ev.clone(),
                     });
+                if is_bool_stdin {
+                    flags
+                        .entry("nostdin".into())
+                        .or_insert_with(|| DiscoveredFlag {
+                            name: "nostdin".into(),
+                            style: FlagStyle::FfmpegOption,
+                            evidence: ev.clone(),
+                        });
+                }
                 if also_extract_short_field
                     && let Some(fourth) = fields.get(3)
                     && let Some(ch) = parse_c_char_literal(fourth)
@@ -772,6 +893,78 @@ fn scan_option_def_tables(
                 false,
                 flags,
             );
+            cursor = close_brace + 1;
+        }
+    }
+    found
+}
+
+fn scan_option_group_def_tables(
+    cleaned: &str,
+    masked: &str,
+    rel: &str,
+    flags: &mut BTreeMap<String, DiscoveredFlag>,
+    table_evidence: &mut Vec<String>,
+) -> bool {
+    let mut found = false;
+    let mut cursor = 0usize;
+    while let Some(pos) = find_ident_from(masked, "OptionGroupDef", cursor) {
+        cursor = pos + "OptionGroupDef".len();
+        if let Some((open_brace, close_brace)) = find_array_initializer_after(cleaned, masked, cursor)
+        {
+            found = true;
+            let line = line_number_at(cleaned, pos);
+            table_evidence.push(format!("{rel}:{line}"));
+            let bytes = cleaned.as_bytes();
+            let mut i = open_brace + 1;
+            while i < close_brace {
+                let b = bytes[i];
+                if b == b'"' || b == b'\'' {
+                    let q = b;
+                    i += 1;
+                    while i < close_brace {
+                        if bytes[i] == b'\\' && i + 1 < close_brace {
+                            i += 2;
+                            continue;
+                        }
+                        if bytes[i] == q {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                if b == b'{' {
+                    let Some(close) = find_matching_brace(cleaned, i) else {
+                        break;
+                    };
+                    if close > close_brace {
+                        break;
+                    }
+                    let entry = &cleaned[i + 1..close];
+                    let fields = split_top_level_args(entry);
+                    if let Some(second) = fields.get(1)
+                        && let Some(opt_name) = parse_c_string_literal(second)
+                        && !opt_name.is_empty()
+                    {
+                        let ev = format!("{rel}:{}", line_number_at(cleaned, i));
+                        let style = if opt_name.len() == 1 {
+                            FlagStyle::Short
+                        } else {
+                            FlagStyle::FfmpegOption
+                        };
+                        flags.entry(opt_name.clone()).or_insert(DiscoveredFlag {
+                            name: opt_name,
+                            style,
+                            evidence: ev,
+                        });
+                    }
+                    i = close + 1;
+                    continue;
+                }
+                i += 1;
+            }
             cursor = close_brace + 1;
         }
     }
@@ -918,6 +1111,8 @@ struct ToolScan {
     file_write_ev: Vec<String>,
     rename_ev: Vec<String>,
     perm_ev: Vec<String>,
+    mkdir_ev: Vec<String>,
+    link_ev: Vec<String>,
     dynamic_exec: Vec<(String, String)>, // (detail, file:line)
     prompt_ev: Vec<String>,
     network_schemes: BTreeSet<String>,
@@ -935,6 +1130,8 @@ impl ToolScan {
             || !self.file_write_ev.is_empty()
             || !self.rename_ev.is_empty()
             || !self.perm_ev.is_empty()
+            || !self.mkdir_ev.is_empty()
+            || !self.link_ev.is_empty()
             || !self.dynamic_exec.is_empty()
     }
 
@@ -957,7 +1154,7 @@ impl ToolScan {
     }
 
     fn is_rm_style(&self) -> bool {
-        !self.unlink_ev.is_empty()
+        !self.unlink_ev.is_empty() && self.rename_ev.is_empty()
     }
 
     fn has_recursive_flag(&self) -> bool {
@@ -979,6 +1176,8 @@ impl ToolScan {
             ev.extend(self.file_write_ev.iter().cloned());
             ev.extend(self.rename_ev.iter().cloned());
             ev.extend(self.perm_ev.iter().cloned());
+            ev.extend(self.mkdir_ev.iter().cloned());
+            ev.extend(self.link_ev.iter().cloned());
             ev.extend(self.dynamic_exec.iter().map(|(_, e)| e.clone()));
         }
         if ev.is_empty() {
@@ -1011,6 +1210,16 @@ fn scan_tool_units(tool: &str, units: &[(String, String)]) -> ToolScan {
 
         // Option tables & getopt
         if scan_option_def_tables(
+            &cleaned,
+            &masked,
+            rel,
+            &mut scan.flags,
+            &mut scan.option_evidence,
+        ) {
+            scan.has_option_def = true;
+            scan.has_options = true;
+        }
+        if scan_option_group_def_tables(
             &cleaned,
             &masked,
             rel,
@@ -1053,7 +1262,7 @@ fn scan_tool_units(tool: &str, units: &[(String, String)]) -> ToolScan {
         }
 
         // POSIX / FFmpeg delete sinks
-        for fn_name in ["unlinkat", "unlink", "remove"] {
+        for fn_name in ["unlinkat", "unlink", "remove", "rmdir"] {
             for pos in find_call_positions(&masked, fn_name) {
                 let Some((_, after)) = extract_call_args(&cleaned, pos) else {
                     continue;
@@ -1065,13 +1274,22 @@ fn scan_tool_units(tool: &str, units: &[(String, String)]) -> ToolScan {
             }
         }
 
-        // FFmpeg output muxer / network I/O sinks
+        // FFmpeg output muxer / network I/O sinks (skip explicit read-only AVIO_FLAG_READ opens)
         for fn_name in ["avio_open2", "avio_open"] {
             for pos in find_call_positions(&masked, fn_name) {
-                let Some((_, after)) = extract_call_args(&cleaned, pos) else {
+                let Some((args_str, after)) = extract_call_args(&cleaned, pos) else {
                     continue;
                 };
-                if !is_function_definition(&masked, pos, after) {
+                if is_function_definition(&masked, pos, after) {
+                    continue;
+                }
+                let args = split_top_level_args(args_str);
+                let is_read_only = args.get(2).is_some_and(|flag_expr| {
+                    contains_ident(flag_expr, "AVIO_FLAG_READ")
+                        && !contains_ident(flag_expr, "AVIO_FLAG_WRITE")
+                        && !contains_ident(flag_expr, "AVIO_FLAG_READ_WRITE")
+                });
+                if !is_read_only {
                     scan.avio_ev
                         .push(format!("{rel}:{}", line_number_at(&cleaned, pos)));
                 }
@@ -1096,29 +1314,49 @@ fn scan_tool_units(tool: &str, units: &[(String, String)]) -> ToolScan {
             }
         }
 
-        // Write-mode `open(..., O_WRONLY|O_CREAT|O_TRUNC|...)`
-        for pos in find_call_positions(&masked, "open") {
-            let Some((args_str, after)) = extract_call_args(&cleaned, pos) else {
-                continue;
-            };
-            if is_function_definition(&masked, pos, after) {
-                continue;
-            }
-            let args = split_top_level_args(args_str);
-            if let Some(flag_expr) = args.get(1)
-                && (contains_ident(flag_expr, "O_WRONLY")
-                    || contains_ident(flag_expr, "O_RDWR")
-                    || contains_ident(flag_expr, "O_CREAT")
-                    || contains_ident(flag_expr, "O_TRUNC")
-                    || contains_ident(flag_expr, "O_APPEND"))
-            {
-                scan.file_write_ev
-                    .push(format!("{rel}:{}", line_number_at(&cleaned, pos)));
+        // Write-mode `open` / `openat` / `ifd_reopen` / `fd_reopen`
+        for (fn_name, flag_idx) in [
+            ("open", 1usize),
+            ("openat", 2usize),
+            ("ifd_reopen", 2usize),
+            ("fd_reopen", 2usize),
+        ] {
+            for pos in find_call_positions(&masked, fn_name) {
+                let Some((args_str, after)) = extract_call_args(&cleaned, pos) else {
+                    continue;
+                };
+                if is_function_definition(&masked, pos, after) {
+                    continue;
+                }
+                let args = split_top_level_args(args_str);
+                if let Some(flag_expr) = args.get(flag_idx)
+                    && (contains_ident(flag_expr, "O_WRONLY")
+                        || contains_ident(flag_expr, "O_RDWR")
+                        || contains_ident(flag_expr, "O_CREAT")
+                        || contains_ident(flag_expr, "O_TRUNC")
+                        || contains_ident(flag_expr, "O_APPEND"))
+                {
+                    scan.file_write_ev
+                        .push(format!("{rel}:{}", line_number_at(&cleaned, pos)));
+                }
             }
         }
 
-        // `renameat` / `rename`
-        for fn_name in ["renameat", "rename"] {
+        // `ftruncate` / `truncate`
+        for fn_name in ["ftruncate", "truncate"] {
+            for pos in find_call_positions(&masked, fn_name) {
+                let Some((_, after)) = extract_call_args(&cleaned, pos) else {
+                    continue;
+                };
+                if !is_function_definition(&masked, pos, after) {
+                    scan.file_write_ev
+                        .push(format!("{rel}:{}", line_number_at(&cleaned, pos)));
+                }
+            }
+        }
+
+        // `renameat2` / `renameatu` / `renameat` / `rename`
+        for fn_name in ["renameat2", "renameatu", "renameat", "rename"] {
             for pos in find_call_positions(&masked, fn_name) {
                 let Some((_, after)) = extract_call_args(&cleaned, pos) else {
                     continue;
@@ -1130,14 +1368,43 @@ fn scan_tool_units(tool: &str, units: &[(String, String)]) -> ToolScan {
             }
         }
 
-        // `chmod` / `fchmod` / `chown`
-        for fn_name in ["chmod", "fchmod", "chown"] {
+        // `chmod` / `fchmodat` / `fchmod` / `lchmod` / `chown` / `fchownat` / `fchown` / `lchownat` / `lchown`
+        for fn_name in [
+            "chmod", "fchmodat", "fchmod", "lchmod", "chown", "fchownat", "fchown", "lchownat",
+            "lchown",
+        ] {
             for pos in find_call_positions(&masked, fn_name) {
                 let Some((_, after)) = extract_call_args(&cleaned, pos) else {
                     continue;
                 };
                 if !is_function_definition(&masked, pos, after) {
                     scan.perm_ev
+                        .push(format!("{rel}:{}", line_number_at(&cleaned, pos)));
+                }
+            }
+        }
+
+        // `mkdir` / `mkdirat`
+        for fn_name in ["mkdir", "mkdirat"] {
+            for pos in find_call_positions(&masked, fn_name) {
+                let Some((_, after)) = extract_call_args(&cleaned, pos) else {
+                    continue;
+                };
+                if !is_function_definition(&masked, pos, after) {
+                    scan.mkdir_ev
+                        .push(format!("{rel}:{}", line_number_at(&cleaned, pos)));
+                }
+            }
+        }
+
+        // `link` / `linkat` / `symlink` / `symlinkat`
+        for fn_name in ["link", "linkat", "symlink", "symlinkat"] {
+            for pos in find_call_positions(&masked, fn_name) {
+                let Some((_, after)) = extract_call_args(&cleaned, pos) else {
+                    continue;
+                };
+                if !is_function_definition(&masked, pos, after) {
+                    scan.link_ev
                         .push(format!("{rel}:{}", line_number_at(&cleaned, pos)));
                 }
             }
@@ -1162,14 +1429,16 @@ fn scan_tool_units(tool: &str, units: &[(String, String)]) -> ToolScan {
             }
         }
 
-        // Interactive prompts: `yesno(`, `fgets(..., stdin)`, `getchar()` + `isatty(`
-        for pos in find_call_positions(&masked, "yesno") {
-            let Some((_, after)) = extract_call_args(&cleaned, pos) else {
-                continue;
-            };
-            if !is_function_definition(&masked, pos, after) {
-                scan.prompt_ev
-                    .push(format!("{rel}:{}", line_number_at(&cleaned, pos)));
+        // Interactive prompts: `yesno(`, `read_yesno(`, `fgets(..., stdin)`, `getchar()` + `isatty(`
+        for fn_name in ["yesno", "read_yesno"] {
+            for pos in find_call_positions(&masked, fn_name) {
+                let Some((_, after)) = extract_call_args(&cleaned, pos) else {
+                    continue;
+                };
+                if !is_function_definition(&masked, pos, after) {
+                    scan.prompt_ev
+                        .push(format!("{rel}:{}", line_number_at(&cleaned, pos)));
+                }
             }
         }
         for pos in find_call_positions(&masked, "fgets") {
@@ -1218,6 +1487,8 @@ fn scan_tool_units(tool: &str, units: &[(String, String)]) -> ToolScan {
     sort_dedup(&mut scan.file_write_ev);
     sort_dedup(&mut scan.rename_ev);
     sort_dedup(&mut scan.perm_ev);
+    sort_dedup(&mut scan.mkdir_ev);
+    sort_dedup(&mut scan.link_ev);
     sort_dedup(&mut scan.prompt_ev);
     scan.dynamic_exec
         .sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
@@ -1316,6 +1587,18 @@ fn supplemental_io_effects(scan: &ToolScan, include_file_write: bool) -> Vec<IrS
             expires: None,
         }));
     }
+    if !scan.unlink_ev.is_empty() && !scan.rename_ev.is_empty() {
+        stmts.push(IrStmt::Emit(Effect {
+            op: EffectOp::Delete,
+            target: "fs:<path>".into(),
+            reversible: Reversibility::No,
+            timing: Timing::immediate(),
+            evidence: scan.unlink_ev.clone(),
+            scope: Scope::Single,
+            detail: Some("unlink/unlinkat cleanup or overwrite".into()),
+            expires: None,
+        }));
+    }
     if !scan.perm_ev.is_empty() {
         stmts.push(IrStmt::Emit(Effect {
             op: EffectOp::Update,
@@ -1324,7 +1607,31 @@ fn supplemental_io_effects(scan: &ToolScan, include_file_write: bool) -> Vec<IrS
             timing: Timing::immediate(),
             evidence: scan.perm_ev.clone(),
             scope: Scope::Single,
-            detail: Some("chmod/fchmod/chown metadata update".into()),
+            detail: Some("chmod/fchmodat/chown/lchownat metadata update".into()),
+            expires: None,
+        }));
+    }
+    if !scan.mkdir_ev.is_empty() {
+        stmts.push(IrStmt::Emit(Effect {
+            op: EffectOp::Create,
+            target: "fs:<dir>".into(),
+            reversible: Reversibility::Yes,
+            timing: Timing::immediate(),
+            evidence: scan.mkdir_ev.clone(),
+            scope: Scope::Single,
+            detail: Some("mkdir/mkdirat directory creation".into()),
+            expires: None,
+        }));
+    }
+    if !scan.link_ev.is_empty() {
+        stmts.push(IrStmt::Emit(Effect {
+            op: EffectOp::Create,
+            target: "fs:<dest>".into(),
+            reversible: Reversibility::Yes,
+            timing: Timing::immediate(),
+            evidence: scan.link_ev.clone(),
+            scope: Scope::Single,
+            detail: Some("link/symlink creation".into()),
             expires: None,
         }));
     }

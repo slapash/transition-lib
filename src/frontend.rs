@@ -11,8 +11,10 @@ use crate::frontends::js_oxc::JsOxcFrontend;
 use crate::frontends::linux_os::LinuxOsFrontend;
 use crate::frontends::python_cli::PythonCliFrontend;
 use crate::frontends::python_mcp::PythonMcpFrontend;
+use crate::frontends::python_web::PythonWebFrontend;
 use crate::frontends::rust_lang::RustFrontend;
 use crate::frontends::shell_posix::ShellPosixFrontend;
+use crate::frontends::ts_nextjs::TsNextjsFrontend;
 use crate::ir::IrProgram;
 
 pub trait LanguageFrontend: Send + Sync {
@@ -40,8 +42,10 @@ impl Default for FrontendRegistry {
             frontends: Vec::new(),
         };
         reg.register(Box::new(JsOxcFrontend));
+        reg.register(Box::new(TsNextjsFrontend));
         reg.register(Box::new(PythonMcpFrontend));
         reg.register(Box::new(PythonCliFrontend));
+        reg.register(Box::new(PythonWebFrontend));
         reg.register(Box::new(ShellPosixFrontend));
         reg.register(Box::new(LinuxOsFrontend));
         reg.register(Box::new(RustFrontend));
