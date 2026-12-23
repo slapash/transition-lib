@@ -1,0 +1,236 @@
+# Hand-written ground-truth oracle for the first vertical slice:
+# calendar-app@73a881e :: ui.deleteEvent (#btnDelete)
+#
+# Written directly from source before running the extractor, to score the
+# extractor against Section 6's success criteria (0 missed irreversible effects,
+# <=10% missed effects, <=10% spurious effects, <=20% UNKNOWN).
+
+dsl_version: "0.1"
+app: calendar-app
+commit: 73a881e
+action: ui.deleteEvent
+status: MAPPED
+
+triggers:
+  - surface: ui
+    selector: "#btnDelete"
+    event: click
+    role: button
+    label: Supprimer
+    context: "dialog#eventDialog"
+    evidence:
+      - "pb_public/index.html:184"
+      - "pb_public/app.js:1520"
+
+branches:
+  - id: not_editing
+    outcome: noop
+    guards:
+      - predicate: ui.editing_event
+        value: false
+        evidence: "pb_public/app.js:1208"
+    effects: []
+
+  - id: confirm_cancelled
+    outcome: noop
+    guards:
+      - predicate: ui.editing_event
+        value: true
+        evidence: "pb_public/app.js:1208"
+      - predicate: user.confirm_dialog
+        value: cancelled
+        evidence: "pb_public/app.js:1209"
+    effects: []
+
+  - id: deleted
+    outcome: mutated
+    guards:
+      - predicate: ui.editing_event
+        value: true
+        evidence: "pb_public/app.js:1208"
+      - predicate: user.confirm_dialog
+        value: accepted
+        evidence: "pb_public/app.js:1209"
+      - predicate: auth.session_valid
+        value: true
+        evidence: "pb_migrations/1764100000_events_collaborative.js:17"
+      - predicate: net.backend_reachable
+        value: true
+        evidence: "pb_public/app.js:1211"
+    effects:
+      - op: DELETE
+        target: "db:pocketbase/events/:id"
+        scope: single
+        reversible: "no"
+        timing:
+          when: immediate
+        evidence:
+          - "pb_public/app.js:1211"
+          - "pb_migrations/1764100000_events_collaborative.js:17"
+
+      - op: STATE_CHANGE
+        target: "ui:dom/#eventDialog"
+        scope: single
+        reversible: "yes"
+        detail: close
+        timing:
+          when: immediate
+        evidence:
+          - "pb_public/app.js:1212"
+
+      - op: UI_NOTIFY
+        target: "ui:dom/#toast"
+        scope: single
+        reversible: "yes"
+        detail: "✓ Supprimé"
+        expires: "2800ms"
+        timing:
+          when: immediate
+        evidence:
+          - "pb_public/app.js:1213"
+          - "pb_public/app.js:1394"
+
+      - op: INVALIDATE
+        target: "ipc:service_worker/cache"
+        scope: session
+        reversible: "yes"
+        detail: "delete cached /api/* entries on 'stale' message"
+        timing:
+          when: deferred
+          delay: async_message
+        evidence:
+          - "pb_public/app.js:1214"
+          - "pb_public/app.js:293"
+          - "pb_public/sw.js:76"
+
+      - op: PUBLISH
+        target: "ipc:broadcast_channel/cal-sync"
+        scope: global
+        reversible: "yes"
+        detail: "postMessage({type:'stale', origin:'local'})"
+        timing:
+          when: deferred
+          delay: async_message
+        evidence:
+          - "pb_public/app.js:1214"
+          - "pb_public/app.js:294"
+
+      - op: STATE_CHANGE
+        target: "ui:runtime/recentSelfWrite"
+        scope: session
+        reversible: "yes"
+        detail: "suppress SSE self-echo for 1500ms"
+        timing:
+          when: deferred
+          delay: "1500ms"
+          atomicity: racy
+        evidence:
+          - "pb_public/app.js:1215"
+          - "pb_public/app.js:1287"
+
+      - op: STATE_CHANGE
+        target: "ui:dom/#viewRoot"
+        scope: single
+        reversible: "yes"
+        detail: "refetch and re-render calendar"
+        timing:
+          when: immediate
+        evidence:
+          - "pb_public/app.js:1216"
+          - "pb_public/app.js:343"
+
+      - op: UPDATE
+        target: "storage:localStorage/cal.snap.*"
+        scope: session
+        reversible: "yes"
+        timing:
+          when: immediate
+        evidence:
+          - "pb_public/app.js:1216"
+          - "pb_public/app.js:378"
+
+      - op: PUBLISH
+        target: "ipc:pocketbase_sse/events"
+        scope: global
+        reversible: "yes"
+        detail: "realtime delete notifies other tabs -> debounced refresh"
+        timing:
+          when: deferred
+          delay: "350ms"
+          atomicity: racy
+        evidence:
+          - "pb_public/app.js:1211"
+          - "pb_public/app.js:1306"
+          - "pb_public/app.js:308"
+
+  - id: rejected_unauthenticated
+    outcome: rejected
+    guards:
+      - predicate: ui.editing_event
+        value: true
+        evidence: "pb_public/app.js:1208"
+      - predicate: user.confirm_dialog
+        value: accepted
+        evidence: "pb_public/app.js:1209"
+      - predicate: auth.session_valid
+        value: false
+        evidence: "pb_migrations/1764100000_events_collaborative.js:17"
+      - predicate: net.backend_reachable
+        value: true
+        evidence: "pb_public/app.js:1211"
+    effects:
+      - op: REJECTED
+        target: "db:pocketbase/events/:id"
+        scope: single
+        reversible: "yes"
+        detail: "PocketBase deleteRule failed"
+        timing:
+          when: immediate
+        evidence:
+          - "pb_migrations/1764100000_events_collaborative.js:17"
+          - "pb_public/app.js:1211"
+      - op: UI_NOTIFY
+        target: "ui:dom/#toast"
+        scope: single
+        reversible: "yes"
+        detail: "error toast"
+        expires: "2800ms"
+        timing:
+          when: immediate
+        evidence:
+          - "pb_public/app.js:1218"
+          - "pb_public/app.js:1394"
+
+  - id: failed_network
+    outcome: rejected
+    guards:
+      - predicate: ui.editing_event
+        value: true
+        evidence: "pb_public/app.js:1208"
+      - predicate: user.confirm_dialog
+        value: accepted
+        evidence: "pb_public/app.js:1209"
+      - predicate: net.backend_reachable
+        value: false
+        evidence: "pb_public/app.js:1217"
+    effects:
+      - op: REJECTED
+        target: "db:pocketbase/events/:id"
+        scope: single
+        reversible: "yes"
+        detail: "network or server error caught"
+        timing:
+          when: immediate
+        evidence:
+          - "pb_public/app.js:1217"
+      - op: UI_NOTIFY
+        target: "ui:dom/#toast"
+        scope: single
+        reversible: "yes"
+        detail: "error toast"
+        expires: "2800ms"
+        timing:
+          when: immediate
+        evidence:
+          - "pb_public/app.js:1218"
+          - "pb_public/app.js:1394"
