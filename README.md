@@ -1,113 +1,56 @@
-# tlib — Static Software & OS Transition Compiler
+<p align="center">
+  <img src="assets/banner.svg" alt="TransState — Static Software & OS Transition Compiler + Auditor" width="100%" />
+</p>
 
-`tlib` is a deterministic, LLM-free, pure-Rust static compiler that extracts **software and OS state-transition manifests** (`code -> IR -> DSL`) directly from source code — without executing the target application.
+<p align="center">
+  <img src="https://img.shields.io/badge/rust-pure%20static-22D3EE?style=flat-square&logo=rust&logoColor=0B0F17" alt="Pure Rust" />
+  <img src="https://img.shields.io/badge/frontends-14%20swappable-0F172A?style=flat-square" alt="14 Frontends" />
+  <img src="https://img.shields.io/badge/audit-SARIF%202.1.0-F59E0B?style=flat-square" alt="SARIF 2.1.0" />
+  <img src="https://img.shields.io/badge/execution-zero%20subprocesses-10B981?style=flat-square" alt="Zero Execution" />
+  <img src="https://img.shields.io/badge/license-MIT-64748B?style=flat-square" alt="MIT License" />
+</p>
 
-It produces versioned, SHA-256-verified `*.transitions.json` manifests and serves them over an HTTP/JSON query service, including a zero-dependency **GraphQL subset** endpoint, so agents or auditors can ask *what will happen before executing an action or CLI command*.
+**TransState** (`trans-state`, formerly `tlib`) is a deterministic, LLM-free, pure-Rust **static software & OS state-transition compiler and security auditor** (`code -> IR -> DSL -> audit/query`).
 
-## Repository Contents (What Ships)
+It extracts versioned, SHA-256-verified `*.transitions.json` manifests directly from source code—without ever executing the target application—so engineers, CI pipelines, and AI agents can **predict side effects before running a command** and **audit IPC, atomicity, and shared-state bugs in seconds**.
 
-This repository ships **one reference extraction manifest** and the tool's own self-audit manifest:
+---
 
-- `manifests/ffmpeg.transitions.json` — extracted from FFmpeg, used as the reference example.
-- `manifests/tlib.transitions.json` — `tlib`'s self-extraction, regenerated with `tlib extract`.
+## Why TransState?
 
-Author-extracted manifests for other applications and for Linux/Fedora OS surfaces are **not** included in this repository. OS manifest extraction is implemented in the `linux-os` frontend, but no OS manifests are published yet. Use `tlib extract` against a repository or system directory to generate your own.
+- **Pure static extraction:** Zero runtime execution, zero external subprocesses, zero Python/Node runtime dependencies.
+- **14 swappable frontends:** CLI, Web, Linux OS (`systemd`, Polkit, D-Bus, `udev`), GTK, Qt, Electron (`gui-electron`), Electron+Tauri (`gui-desktop-ipc`), and Android (`gui-android`) all lower into one language-neutral IR (`IrProgram`).
+- **Cross-file resolution & shared-state tracking:** Indexes exported string constants and helper function summaries across JS/TS modules and tracks mutable module-level state (`state:<module>:<var>`) to surface multi-action contention hotspots.
+- **Deterministic static auditor (`trans-state audit`):** Flags unguarded irreversible mutations, destructive delete-before-rename sequences, non-transactional overwrites, IPC `invoke`/`on` mismatches, orphan channels, and shared-state contention in **text**, **JSON**, or **SARIF 2.1.0** (ready for GitHub Code Scanning).
+- **Explicit uncertainty (never silently drops):** Unresolved guards, effects, and dynamic surfaces are emitted explicitly as `UNKNOWN_CONDITION`, `UNKNOWN_EFFECT`, and `not_mapped`.
+- **Queryable over CLI, HTTP/JSON, and GraphQL subset:** Query `before(action, given)`, `before-cmd`, `resolve`, `diff`, and `verify-hashes`.
 
-## Key Properties
-
-- **Pure static extraction:** Never executes target apps or spawns external runtimes (zero Python/Node runtime dependencies; zero external subprocesses).
-- **Swappable language frontends:** 14 built-in `LanguageFrontend` plugins lowering into a single language-neutral IR (`IrProgram`), including 5 swappable native GUI frontends (`gui-gtk`, `gui-qt`, `gui-desktop-ipc`, `gui-electron`, `gui-android`) built on shared GUI primitives (`src/frontends/gui_common.rs`).
-- **Explicit uncertainty (no silent drops):** Unresolved guards, effects, and unmapped surfaces are emitted explicitly as `UNKNOWN_CONDITION`, `UNKNOWN_EFFECT`, and `not_mapped`.
-- **5-phase timing model:** `optimistic`, `immediate`, `deferred`, `recurring`, and `on_event`, plus `delay`, `cancellable_by`, `atomicity`, and `on_cancel`.
-- **Shift-left provenance & regression diffing:** Every manifest records FIPS 180-4 SHA-256 `source_hashes` and supports structural/security diffs (`NONE` / `INFO` / `WARN` / `HIGH`).
-
-## Language Frontends
-
-Run `tlib frontends` to list all registered frontends:
-
-| Frontend | Targets |
-| --- | --- |
-| `js-oxc` | Vanilla JS (via `oxc_parser`), HTML triggers, ServiceWorkers, PocketBase migrations/hooks/routes |
-| `ts-nextjs` | TypeScript/TSX (`oxc_parser`), Next.js API routes, React Query optimistic mutations, Prisma `schema.prisma` transitive `onDelete: Cascade` |
-| `python-mcp` | Python MCP `@server.tool()` and `@server.custom_route()` handlers |
-| `python-cli` | Python `argparse` CLIs and scripts |
-| `python-web` | Flask and `aiohttp` routes, async job queues, interprocedural helper inlining |
-| `shell-posix` | POSIX/Bash scripts (`if/else`, `trap EXIT`, destructive ops, redirections) |
-| `linux-os` | `systemd` `.service`/`.timer`, XDG `.desktop`, `docker-compose`, Polkit `.policy`, D-Bus `.service`/`.xml`, `udev` `.rules` |
-| `rust` | Rust `clap` `Subcommand` CLIs, HTTP routers, `std::fs`/`Command`/`TcpListener`/`unsafe` audit |
-| `c-cli` | C CLI drivers (`OptionDef`/`OptionGroupDef`, GNU `struct option`, `getopt_long`, 1-hop helper delegation, POSIX/FFmpeg I/O sinks) |
-| `gui-gtk` | Native GTK3/GTK4/Libadwaita GUIs (`.ui` GtkBuilder XML, `.blp` Blueprint, C/Rust/PyGObject `GActionEntry` & signals, `GFile` trash vs delete, `GSettings`, `GDBusProxy`) |
-| `gui-qt` | Native Qt5/Qt6 Widgets & QML GUIs (C++, Qt Designer `.ui`, `.qml`, PySide6/PyQt6, `QMessageBox`/`QFileDialog`, `QFile` trash vs delete, `QSettings`, `QDBusInterface`, `QThread`) |
-| `gui-desktop-ipc` | Desktop IPC GUIs — Electron (`contextBridge`/`ipcRenderer` ↔ `ipcMain`, `Menu`/`Tray`/`globalShortcut`, `dialog`/`shell`/`fs`) and Tauri (`invoke` ↔ `#[tauri::command]`) |
-| `gui-electron` | Dedicated Electron GUI frontend (`contextBridge`/`ipcRenderer` ↔ `ipcMain`/injected `ipc`, string-const channels, HOF-wrapped handlers, `Menu`/`Tray`/`globalShortcut`, `dialog`/`shell`/`fs`) |
-| `gui-android` | Native Android GUIs — Jetpack Compose (`.kt`), XML layouts (`res/layout/*.xml`), Kotlin/Java Views & `AlertDialog.Builder`, `AndroidManifest.xml` components, `SharedPreferences`/DataStore/Room, runtime permissions, Intents/Services |
-
-### Adding a New GUI Frontend
-
-Every native GUI frontend implements `LanguageFrontend` (`src/frontend.rs`), reuses shared AT-SPI2 role/mnemonic normalization and native OS/GUI effect/guard helpers from `src/frontends/gui_common.rs`, and registers in `FrontendRegistry::default()`. Target a specific GUI frontend at extraction time with `--frontend <id>` (e.g., `--frontend gui-gtk`, `--frontend gui-qt`, `--frontend gui-desktop-ipc`, `--frontend gui-android`), or omit `--frontend` for auto-detection.
+---
 
 ## Quick Start
-
-The test suite runs offline and uses only the shipped manifests or synthetic fixtures; it does not require external repositories or system directories.
-
-Build and test:
 
 ```bash
 cargo build
 cargo test
 ```
 
-List registered frontends:
+List all 14 registered frontends:
 
 ```bash
 cargo run -- frontends
 ```
 
-Query the bundled FFmpeg reference manifest ([manifests/ffmpeg.transitions.json](manifests/ffmpeg.transitions.json)) before running a concrete CLI command:
+### 1. Audit Any Repository (Text, JSON, or SARIF 2.1.0)
 
 ```bash
-cargo run -- before-cmd \
-  --dir manifests \
-  --cmd "ffmpeg -y -i in.mp4 out.mp4" \
-  --given '{"os.path_exists": true}'
+# Human-readable terminal audit
+cargo run -- audit --repo /path/to/electron-app --frontend gui-electron --format text
+
+# CI gate with SARIF 2.1.0 output (exits with code 2 if any High/Critical finding exists)
+cargo run -- audit --repo /path/to/repo --format sarif --fail-on high --out audit.sarif
 ```
 
-Run a GraphQL query against the shipped manifests:
-
-```bash
-cargo run -- graphql \
-  --dir manifests \
-  --query 'query($g: JSON) { beforeCommand(cmd: "ffmpeg -y -i in.mp4 out.mp4", given: $g) { matchedApp matchedAction status hasIrreversible blocksOnStdin transitions { id outcome effects { op target reversible timing { onCancel } } } } }' \
-  --variables '{"g":{"os.path_exists":true}}'
-```
-
-Start the HTTP/JSON + GraphQL query service:
-
-```bash
-cargo run -- serve --dir manifests --bind 127.0.0.1:8787
-```
-
-Endpoints exposed by `tlib serve`:
-
-- `GET /health`
-- `GET /v1/apps`
-- `POST /v1/resolve`
-- `POST /v1/before`
-- `POST /v1/before-command`
-- `POST /graphql`
-- `GET /graphql/sdl`
-
-## GraphQL Support (Custom Subset)
-
-The `/graphql` endpoint and the `tlib graphql` command are **not** a full GraphQL server and are not compatible with standard GraphQL clients or tooling that expects introspection. They implement a small, zero-dependency subset over the transition manifests:
-
-- Supported: `query` operations, named operations, variables, aliases, nested field selections, `resolve`, `before`, `beforeCommand`, `apps`, `action` (with `transitions`, `missingConditions`, `hasIrreversible`, `hasUnknown`), and SDL output at `GET /graphql/sdl`.
-- Not supported: mutations, subscriptions, introspection (`__schema`, `__type`, `__typename`), fragments, directives, and the full GraphQL type system.
-- The schema is also available inside queries through the custom `__schemaSdl` field on the root query type.
-
-Treat it as a convenient query language for this tool's own API, not as a general-purpose GraphQL implementation.
-
-## Extracting a Repository
+### 2. Extract a Transition Manifest
 
 ```bash
 cargo run -- extract \
@@ -117,28 +60,88 @@ cargo run -- extract \
   --out manifests/my-app.transitions.json
 ```
 
-To refresh the self-audit manifest:
+Refresh TransState's own self-audit manifest:
 
 ```bash
 cargo run -- extract \
   --repo . \
-  --app tlib \
+  --app trans-state \
   --format json \
-  --out manifests/tlib.transitions.json
+  --out manifests/trans-state.transitions.json
 ```
 
-Verify provenance hashes, audit transitions (text/JSON/SARIF 2.1.0), or diff two manifests:
+### 3. Predict a Command Before Running It (`before-cmd`)
+
+Query the bundled FFmpeg reference manifest ([manifests/ffmpeg.transitions.json](manifests/ffmpeg.transitions.json)):
 
 ```bash
-cargo run -- audit --repo /path/to/repo --format text
-cargo run -- audit --repo /path/to/repo --format sarif --fail-on high --out audit.sarif
+cargo run -- before-cmd \
+  --dir manifests \
+  --cmd "ffmpeg -y -i in.mp4 out.mp4" \
+  --given '{"os.path_exists": true}'
+```
+
+### 4. Query via GraphQL Subset or HTTP Service
+
+```bash
+cargo run -- graphql \
+  --dir manifests \
+  --query 'query($g: JSON) { beforeCommand(cmd: "ffmpeg -y -i in.mp4 out.mp4", given: $g) { matchedApp matchedAction status hasIrreversible blocksOnStdin transitions { id outcome effects { op target reversible timing { onCancel } } } } }' \
+  --variables '{"g":{"os.path_exists":true}}'
+
+cargo run -- serve --dir manifests --bind 127.0.0.1:8787
+```
+
+Endpoints exposed by `trans-state serve`: `GET /health`, `GET /v1/apps`, `POST /v1/resolve`, `POST /v1/before`, `POST /v1/before-command`, `POST /graphql`, `GET /graphql/sdl`.
+
+### 5. Verify Provenance Hashes & Diff Releases
+
+```bash
 cargo run -- verify-hashes --repo /path/to/repo --manifest manifests/my-app.transitions.json
 cargo run -- diff --old manifests/my-app-v1.transitions.json --new manifests/my-app-v2.transitions.json
 ```
 
-## Specification
+---
 
-See [spec/dsl-v0.md](spec/dsl-v0.md) for the transition DSL specification.
+## Supported Frontends (14)
+
+| Frontend | Targets |
+| --- | --- |
+| `js-oxc` | Vanilla JS (`oxc_parser`), HTML triggers, ServiceWorkers, PocketBase hooks/routes |
+| `ts-nextjs` | TypeScript/TSX, Next.js API routes, React Query optimistic mutations, Prisma `onDelete: Cascade` |
+| `python-mcp` | Python MCP `@server.tool()` and `@server.custom_route()` handlers |
+| `python-cli` | Python `argparse` CLIs and scripts |
+| `python-web` | Flask & `aiohttp` routes, async job queues, interprocedural helper inlining |
+| `shell-posix` | POSIX/Bash scripts (`if/else`, `trap EXIT`, destructive ops, redirections) |
+| `linux-os` | `systemd` `.service`/`.timer`, XDG `.desktop`, `docker-compose`, Polkit, D-Bus, `udev` |
+| `rust` | Rust `clap` `Subcommand` CLIs, HTTP routers, `std::fs`/`Command`/`TcpListener`/`unsafe` audit |
+| `c-cli` | C CLI drivers (`OptionDef`, GNU `struct option`, `getopt_long`, POSIX/FFmpeg I/O sinks) |
+| `gui-gtk` | GTK3/GTK4/Libadwaita (`.ui`, `.blp`, C/Rust/PyGObject `GActionEntry`, `GFile`, `GSettings`, `GDBusProxy`) |
+| `gui-qt` | Qt5/Qt6 Widgets & QML (C++, `.ui`, `.qml`, PySide6/PyQt6, `QMessageBox`, `QSettings`, `QDBusInterface`) |
+| `gui-desktop-ipc` | Combined Electron + Tauri IPC extraction |
+| `gui-electron` | Dedicated Electron frontend (cross-file imports/consts, injected `ipc`, HOF handlers, shared-state tracking) |
+| `gui-android` | Jetpack Compose (`.kt`), XML layouts, Kotlin/Java Views, `AndroidManifest.xml`, Room/DataStore/Intents |
+
+See [docs/FRONTENDS.md](docs/FRONTENDS.md) for extraction details and how to add a new `LanguageFrontend`.
+
+---
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | `code -> IR -> DSL -> audit/query` pipeline, cross-file export index, shared-state graph, provenance |
+| [docs/AUDIT-RULES.md](docs/AUDIT-RULES.md) | All 8 deterministic audit rules (`TLIB001`–`TLIB008`), severities, SARIF 2.1.0 & GitHub Actions CI |
+| [docs/FRONTENDS.md](docs/FRONTENDS.md) | All 14 frontends, auto-detection rules, and frontend authoring guide |
+| [docs/ART-DIRECTION.md](docs/ART-DIRECTION.md) | TransState visual identity, color tokens, logo/banner usage, diagramming conventions |
+| [spec/dsl-v0.md](spec/dsl-v0.md) | Formal transition DSL v0 specification |
+
+---
+
+## Shipped Reference Manifests
+
+- [manifests/ffmpeg.transitions.json](manifests/ffmpeg.transitions.json) — reference extraction from FFmpeg.
+- [manifests/trans-state.transitions.json](manifests/trans-state.transitions.json) — TransState's own self-audit manifest.
 
 ## License
 

@@ -2,18 +2,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tlib::extract_repo_with_registry;
-use tlib::frontend::{FrontendRegistry, LanguageFrontend};
-use tlib::frontends::gui_qt::GuiQtFrontend;
-use tlib::schema::{EffectOp, Reversibility, Scope, Surface, TimingPhase, TransitionLibrary};
-use tlib::vocab::validate_predicate;
+use trans_state::extract_repo_with_registry;
+use trans_state::frontend::{FrontendRegistry, LanguageFrontend};
+use trans_state::frontends::gui_qt::GuiQtFrontend;
+use trans_state::schema::{EffectOp, Reversibility, Scope, Surface, TimingPhase, TransitionLibrary};
+use trans_state::vocab::validate_predicate;
 
 static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 fn make_temp_dir(label: &str) -> PathBuf {
     let id = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "tlib_gui_qt_{label}_{}_{id}",
+        "trans_state_gui_qt_{label}_{}_{id}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&dir);
@@ -478,9 +478,9 @@ fn supports_negative_cases() {
     assert!(!fe.supports(&gtk_dir), "GTK .ui must NOT match GuiQtFrontend");
     let _ = fs::remove_dir_all(&gtk_dir);
 
-    // 2. tlib repo itself
-    let tlib_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    assert!(!fe.supports(tlib_root), "tlib repo itself must NOT match GuiQtFrontend");
+    // 2. trans-state repo itself
+    let self_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(!fe.supports(self_root), "trans-state repo itself must NOT match GuiQtFrontend");
 
     // 3. Commented-out and string-literal `#include <QWidget>`
     let comment_cpp = make_temp_dir("neg_comment_cpp");

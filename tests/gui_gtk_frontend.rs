@@ -3,14 +3,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
-use tlib::extract_repo_with_registry;
-use tlib::frontend::{FrontendRegistry, LanguageFrontend};
-use tlib::frontends::gui_gtk::GuiGtkFrontend;
-use tlib::schema::{
+use trans_state::extract_repo_with_registry;
+use trans_state::frontend::{FrontendRegistry, LanguageFrontend};
+use trans_state::frontends::gui_gtk::GuiGtkFrontend;
+use trans_state::schema::{
     ConditionGuard, EffectOp, Outcome, Reversibility, Surface, TransitionLibrary,
 };
-use tlib::vocab::validate_predicate;
-use tlib::yaml::to_canonical_yaml;
+use trans_state::vocab::validate_predicate;
+use trans_state::yaml::to_canonical_yaml;
 
 static NEXT_TMP_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -22,7 +22,7 @@ impl TempDir {
     fn new(prefix: &str) -> Self {
         let id = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "tlib_gui_gtk_{prefix}_{}_{id}",
+            "trans_state_gui_gtk_{prefix}_{}_{id}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&path);
@@ -393,7 +393,7 @@ class NotesWindow(Adw.ApplicationWindow):
 }
 
 #[test]
-fn supports_rejects_qt_ui_tlib_itself_and_commented_gtk_headers() {
+fn supports_rejects_qt_ui_trans_state_itself_and_commented_gtk_headers() {
     let fe = GuiGtkFrontend;
 
     // 1. Qt Designer .ui file must NOT match
@@ -413,9 +413,9 @@ fn supports_rejects_qt_ui_tlib_itself_and_commented_gtk_headers() {
     );
     assert!(!fe.supports(qt_tmp.path()), "Qt .ui file must not match gui-gtk");
 
-    // 2. tlib repo itself must NOT match
-    let tlib_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    assert!(!fe.supports(tlib_root), "tlib itself must not match gui-gtk");
+    // 2. trans-state repo itself must NOT match
+    let self_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(!fe.supports(self_root), "trans-state itself must not match gui-gtk");
 
     // 3. Commented-out #include <gtk/gtk.h> and string literals must NOT match
     let commented = TempDir::new("commented_gtk");

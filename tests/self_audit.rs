@@ -1,32 +1,32 @@
-//! Self-hosting audit: `tlib` extracts its own hardened Rust codebase and audits itself via GraphQL.
+//! Self-hosting audit: `trans-state` extracts its own hardened Rust codebase and audits itself via GraphQL.
 
 use std::path::Path;
 
-use tlib::compose::ServiceIndex;
-use tlib::extract_repo;
-use tlib::graphql::execute_graphql;
-use tlib::schema::EffectOp;
+use trans_state::compose::ServiceIndex;
+use trans_state::extract_repo;
+use trans_state::graphql::execute_graphql;
+use trans_state::schema::EffectOp;
 
 const SELF_REPO: &str = env!("CARGO_MANIFEST_DIR");
 
 #[test]
-fn tlib_self_audit_verifies_hardened_invariants() {
+fn trans_state_self_audit_verifies_hardened_invariants() {
     let lib = extract_repo(Path::new(SELF_REPO)).unwrap();
     assert_eq!(lib.frontends, vec!["rust"]);
     assert_eq!(
         lib.not_mapped.len(),
         0,
-        "tlib must have zero unsafe blocks / not_mapped surfaces"
+        "trans-state must have zero unsafe blocks / not_mapped surfaces"
     );
 
     let names: Vec<&str> = lib.actions.iter().map(|a| a.action.as_str()).collect();
     for expected in [
-        "cli.tlib.extract",
-        "cli.tlib.before",
-        "cli.tlib.resolve",
-        "cli.tlib.graphql",
-        "cli.tlib.serve",
-        "cli.tlib.frontends",
+        "cli.trans-state.extract",
+        "cli.trans-state.before",
+        "cli.trans-state.resolve",
+        "cli.trans-state.graphql",
+        "cli.trans-state.serve",
+        "cli.trans-state.frontends",
         "http.get_health",
         "http.get_v1_apps",
         "http.post_v1_resolve",
@@ -40,16 +40,16 @@ fn tlib_self_audit_verifies_hardened_invariants() {
         );
     }
 
-    // Hardened invariant #1: ZERO DELETE effects anywhere in tlib!
+    // Hardened invariant #1: ZERO DELETE effects anywhere in trans-state!
     let deletes: Vec<_> = lib
         .actions
         .iter()
         .flat_map(|a| a.branches.iter().flat_map(|b| &b.effects))
         .filter(|e| e.op == EffectOp::Delete)
         .collect();
-    assert!(deletes.is_empty(), "tlib must never delete files: {deletes:?}");
+    assert!(deletes.is_empty(), "trans-state must never delete files: {deletes:?}");
 
-    // Hardened invariant #2: ZERO external subprocess executions anywhere in tlib!
+    // Hardened invariant #2: ZERO external subprocess executions anywhere in trans-state!
     let procs: Vec<_> = lib
         .actions
         .iter()
@@ -58,7 +58,7 @@ fn tlib_self_audit_verifies_hardened_invariants() {
         .collect();
     assert!(
         procs.is_empty(),
-        "hardened tlib must spawn ZERO subprocesses (git replaced by pure-Rust HEAD reader): {procs:?}"
+        "hardened trans-state must spawn ZERO subprocesses (git replaced by pure-Rust HEAD reader): {procs:?}"
     );
 
     // Audit via our own GraphQL API
@@ -68,16 +68,16 @@ fn tlib_self_audit_verifies_hardened_invariants() {
     let res = execute_graphql(
         &index,
         r#"{
-          extractWithOut: action(app: "transition-lib", name: "cli.tlib.extract") {
+          extractWithOut: action(app: "transition-lib", name: "cli.trans-state.extract") {
             hasIrreversible(given: { cli.arg_provided: true })
             transitions(given: { cli.arg_provided: true }) {
               effects { op target reversible detail evidence }
             }
           }
-          extractStdout: action(app: "transition-lib", name: "cli.tlib.extract") {
+          extractStdout: action(app: "transition-lib", name: "cli.trans-state.extract") {
             hasIrreversible(given: { cli.arg_provided: false })
           }
-          serve: action(app: "transition-lib", name: "cli.tlib.serve") {
+          serve: action(app: "transition-lib", name: "cli.trans-state.serve") {
             hasIrreversible
             transitions { effects { op target timing { when delay cancellableBy } } }
           }
@@ -94,7 +94,7 @@ fn tlib_self_audit_verifies_hardened_invariants() {
     );
     assert!(res.get("errors").is_none(), "GraphQL self-audit errors: {res}");
 
-    // `tlib extract --out <path>` writes file irreversibly, with ZERO subprocesses
+    // `trans-state extract --out <path>` writes file irreversibly, with ZERO subprocesses
     assert_eq!(res["data"]["extractWithOut"]["hasIrreversible"], true);
     let effs = res["data"]["extractWithOut"]["transitions"][0]["effects"]
         .as_array()
@@ -102,10 +102,10 @@ fn tlib_self_audit_verifies_hardened_invariants() {
     assert!(effs.iter().any(|e| e["target"] == "fs:<out_path>"));
     assert!(!effs.iter().any(|e| e["target"] == "proc:exec/git"));
 
-    // Without `--out`, `tlib extract` is strictly non-irreversible
+    // Without `--out`, `trans-state extract` is strictly non-irreversible
     assert_eq!(res["data"]["extractStdout"]["hasIrreversible"], false);
 
-    // `tlib serve` binds a recurring TCP listener, zero irreversible effects
+    // `trans-state serve` binds a recurring TCP listener, zero irreversible effects
     assert_eq!(res["data"]["serve"]["hasIrreversible"], false);
     let serve_effs = res["data"]["serve"]["transitions"][0]["effects"]
         .as_array()

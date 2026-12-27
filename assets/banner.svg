@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="TransState — Static Software and OS Transition Compiler">
+  <defs>
+    <pattern id="dotgrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#1E293B" opacity="0.85"/>
+    </pattern>
+    <linearGradient id="edgeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="50%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="sinkGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#F43F5E"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="3" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Obsidian blueprint background -->
+  <rect width="1200" height="320" rx="18" fill="#0B0F17"/>
+  <rect width="1200" height="320" rx="18" fill="url(#dotgrid)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="17" fill="none" stroke="#1E293B" stroke-width="2"/>
+
+  <!-- Left geometric TransState emblem -->
+  <g transform="translate(88, 72)">
+    <rect x="0" y="0" width="176" height="176" rx="28" fill="#111827" stroke="#1E293B" stroke-width="2"/>
+    <!-- Source state node -->
+    <rect x="26" y="64" width="40" height="40" rx="10" fill="#151C2C" stroke="#22D3EE" stroke-width="3"/>
+    <circle cx="46" cy="84" r="6" fill="#22D3EE"/>
+    <!-- Target state node -->
+    <rect x="110" y="64" width="40" height="40" rx="10" fill="#151C2C" stroke="#22D3EE" stroke-width="3"/>
+    <circle cx="130" cy="84" r="6" fill="#F8FAFC"/>
+    <!-- Directed transition edge -->
+    <line x1="66" y1="84" x2="106" y2="84" stroke="#22D3EE" stroke-width="3" filter="url(#glow)"/>
+    <polygon points="103,77 112,84 103,91" fill="#22D3EE"/>
+    <!-- Guard diamond at midpoint -->
+    <polygon points="88,69 101,84 88,99 75,84" fill="#0B0F17" stroke="#F59E0B" stroke-width="2.5"/>
+    <circle cx="88" cy="84" r="3.5" fill="#F59E0B"/>
+    <!-- Irreversible branch accent -->
+    <path d="M 88 99 L 88 134 L 122 134" fill="none" stroke="url(#sinkGrad)" stroke-width="2.2" stroke-dasharray="4 3"/>
+    <circle cx="130" cy="134" r="6" fill="#F43F5E"/>
+  </g>
+
+  <!-- Title & tagline -->
+  <g transform="translate(304, 128)">
+    <text x="0" y="0" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Inter, sans-serif" font-size="60" font-weight="800" letter-spacing="-1.5" fill="#F8FAFC">Trans<tspan fill="#22D3EE">State</tspan></text>
+    <text x="2" y="38" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, monospace" font-size="16" font-weight="600" letter-spacing="1.4" fill="#94A3B8">STATIC SOFTWARE &amp; OS TRANSITION COMPILER + AUDITOR</text>
+    <text x="2" y="70" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Inter, sans-serif" font-size="16" fill="#64748B">Pure Rust · 14 Frontends · Zero Execution · Cross-File IPC · SARIF 2.1.0</text>
+  </g>
+
+  <!-- Right decorative transition graph -->
+  <g transform="translate(880, 68)" opacity="0.9">
+    <rect x="0" y="18" width="84" height="32" rx="8" fill="#151C2C" stroke="#334155" stroke-width="1.5"/>
+    <text x="42" y="38" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#CBD5E1">CODE</text>
+
+    <line x1="84" y1="34" x2="128" y2="34" stroke="#22D3EE" stroke-width="2"/>
+    <polygon points="124,29 132,34 124,39" fill="#22D3EE"/>
+
+    <rect x="132" y="18" width="96" height="32" rx="8" fill="#151C2C" stroke="#22D3EE" stroke-width="1.5"/>
+    <text x="180" y="38" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#22D3EE">IR + DSL</text>
+
+    <!-- Guard branch -->
+    <line x1="180" y1="50" x2="180" y2="86" stroke="#F59E0B" stroke-width="2"/>
+    <polygon points="180,86 196,102 180,118 164,102" fill="#0B0F17" stroke="#F59E0B" stroke-width="2"/>
+    <text x="180" y="106" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#F59E0B">IF</text>
+
+    <!-- Safe branch -->
+    <path d="M 164 102 L 42 102 L 42 142" fill="none" stroke="#22D3EE" stroke-width="1.8"/>
+    <rect x="0" y="142" width="84" height="32" rx="8" fill="#151C2C" stroke="#22D3EE" stroke-width="1.5"/>
+    <text x="42" y="162" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#22D3EE">SAFE</text>
+
+    <!-- Irreversible sink -->
+    <path d="M 196 102 L 236 102 L 236 142" fill="none" stroke="#F43F5E" stroke-width="1.8" stroke-dasharray="4 3"/>
+    <rect x="190" y="142" width="92" height="32" rx="8" fill="#1F121A" stroke="#F43F5E" stroke-width="1.5"/>
+    <text x="236" y="162" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#F43F5E">AUDIT!</text>
+  </g>
+</svg>

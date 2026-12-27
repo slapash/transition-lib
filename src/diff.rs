@@ -1,4 +1,4 @@
-//! Transition library structural & security-regression diff (`tlib diff`).
+//! Transition library structural & security-regression diff (`trans-state diff`).
 
 use std::collections::{BTreeMap, BTreeSet};
 

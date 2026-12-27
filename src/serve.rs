@@ -1,4 +1,4 @@
-//! Pure-Rust HTTP/JSON queryable transition service (`tlib serve`).
+//! Pure-Rust HTTP/JSON queryable transition service (`trans-state serve`).
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -102,7 +102,7 @@ pub fn start_server(bind_addr: &str, index: Arc<ServiceIndex>) -> Result<Running
     let shutdown_flag = Arc::clone(&shutdown);
 
     let handle = thread::Builder::new()
-        .name("tlib-http-server".into())
+        .name("trans-state-http-server".into())
         .spawn(move || serve_loop(listener, index, shutdown_flag))
         .map_err(|e| format!("failed to spawn server thread: {e}"))?;
 

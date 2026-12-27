@@ -6,20 +6,20 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::Value;
 
-use tlib::audit::{AuditSeverity, audit_library, format_audit_sarif, format_audit_text};
-use tlib::cli_bind::before_command;
-use tlib::compose::{BeforeRequest, ServiceIndex, project_fields};
-use tlib::diff::diff_libraries;
-use tlib::frontend::FrontendRegistry;
-use tlib::graphql::execute_graphql;
-use tlib::hash::verify_manifest_hashes;
-use tlib::schema::{Surface, TransitionLibrary};
-use tlib::serve::serve_blocking;
-use tlib::yaml::to_canonical_yaml;
-use tlib::{extract_action_with_registry, extract_repo_with_registry};
+use trans_state::audit::{AuditSeverity, audit_library, format_audit_sarif, format_audit_text};
+use trans_state::cli_bind::before_command;
+use trans_state::compose::{BeforeRequest, ServiceIndex, project_fields};
+use trans_state::diff::diff_libraries;
+use trans_state::frontend::FrontendRegistry;
+use trans_state::graphql::execute_graphql;
+use trans_state::hash::verify_manifest_hashes;
+use trans_state::schema::{Surface, TransitionLibrary};
+use trans_state::serve::serve_blocking;
+use trans_state::yaml::to_canonical_yaml;
+use trans_state::{extract_action_with_registry, extract_repo_with_registry};
 
 #[derive(Parser)]
-#[command(name = "tlib", about = "Pure static software & OS transition compiler and query service")]
+#[command(name = "trans-state", about = "Pure static software & OS transition compiler and query service")]
 struct Cli {
     #[command(subcommand)]
     cmd: Command,
@@ -436,7 +436,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut index = ServiceIndex::new();
             let loaded = index.load_json_dir(&dir)?;
             eprintln!(
-                "tlib serve listening on http://{bind} ({loaded} manifests, {} apps)",
+                "trans-state serve listening on http://{bind} ({loaded} manifests, {} apps)",
                 index.list_apps().len()
             );
             serve_blocking(&bind, Arc::new(index))?;

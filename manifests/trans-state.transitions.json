@@ -1,7 +1,7 @@
 {
   "dsl_version": "0.1",
-  "app": "tlib",
-  "commit": "a3b418d",
+  "app": "trans-state",
+  "commit": "a74a3e0",
   "frontends": [
     "rust"
   ],
@@ -15,20 +15,20 @@
     "total_unknowns": 0
   },
   "source_hashes": {
-    "src/main.rs": "813f097488fd76cc34e042715f231413eb1822a1d853ec81d7a156e64124ae5d",
-    "src/serve.rs": "62170baf31f32e390522aa985bbd38283227582f667f44d3a7933f488e8e5caa"
+    "src/main.rs": "0c60f69abee6781a02b6db7ba974e264f09fe5f1dec6794332b62684da554c03",
+    "src/serve.rs": "93189927f72eae141fcddb9d9cd77936ab55657a4024015f1724b2f16b7ee56a"
   },
   "actions": [
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
-      "action": "cli.tlib.audit",
+      "app": "trans-state",
+      "commit": "a74a3e0",
+      "action": "cli.trans-state.audit",
       "status": "MAPPED",
       "triggers": [
         {
           "surface": "cli",
-          "selector": "tlib audit",
+          "selector": "trans-state audit",
           "event": "exec",
           "evidence": [
             "src/main.rs:192"
@@ -101,14 +101,14 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
-      "action": "cli.tlib.before",
+      "app": "trans-state",
+      "commit": "a74a3e0",
+      "action": "cli.trans-state.before",
       "status": "MAPPED",
       "triggers": [
         {
           "surface": "cli",
-          "selector": "tlib before",
+          "selector": "trans-state before",
           "event": "exec",
           "evidence": [
             "src/main.rs:104"
@@ -131,14 +131,14 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
-      "action": "cli.tlib.before_cmd",
+      "app": "trans-state",
+      "commit": "a74a3e0",
+      "action": "cli.trans-state.before_cmd",
       "status": "MAPPED",
       "triggers": [
         {
           "surface": "cli",
-          "selector": "tlib before_cmd",
+          "selector": "trans-state before_cmd",
           "event": "exec",
           "evidence": [
             "src/main.rs:145"
@@ -161,14 +161,14 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
-      "action": "cli.tlib.diff",
+      "app": "trans-state",
+      "commit": "a74a3e0",
+      "action": "cli.trans-state.diff",
       "status": "MAPPED",
       "triggers": [
         {
           "surface": "cli",
-          "selector": "tlib diff",
+          "selector": "trans-state diff",
           "event": "exec",
           "evidence": [
             "src/main.rs:158"
@@ -191,14 +191,14 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
-      "action": "cli.tlib.extract",
+      "app": "trans-state",
+      "commit": "a74a3e0",
+      "action": "cli.trans-state.extract",
       "status": "MAPPED",
       "triggers": [
         {
           "surface": "cli",
-          "selector": "tlib extract",
+          "selector": "trans-state extract",
           "event": "exec",
           "evidence": [
             "src/main.rs:86"
@@ -271,14 +271,14 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
-      "action": "cli.tlib.frontends",
+      "app": "trans-state",
+      "commit": "a74a3e0",
+      "action": "cli.trans-state.frontends",
       "status": "MAPPED",
       "triggers": [
         {
           "surface": "cli",
-          "selector": "tlib frontends",
+          "selector": "trans-state frontends",
           "event": "exec",
           "evidence": [
             "src/main.rs:214"
@@ -301,14 +301,14 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
-      "action": "cli.tlib.graphql",
+      "app": "trans-state",
+      "commit": "a74a3e0",
+      "action": "cli.trans-state.graphql",
       "status": "MAPPED",
       "triggers": [
         {
           "surface": "cli",
-          "selector": "tlib graphql",
+          "selector": "trans-state graphql",
           "event": "exec",
           "evidence": [
             "src/main.rs:176"
@@ -331,14 +331,14 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
-      "action": "cli.tlib.resolve",
+      "app": "trans-state",
+      "commit": "a74a3e0",
+      "action": "cli.trans-state.resolve",
       "status": "MAPPED",
       "triggers": [
         {
           "surface": "cli",
-          "selector": "tlib resolve",
+          "selector": "trans-state resolve",
           "event": "exec",
           "evidence": [
             "src/main.rs:132"
@@ -361,14 +361,14 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
-      "action": "cli.tlib.serve",
+      "app": "trans-state",
+      "commit": "a74a3e0",
+      "action": "cli.trans-state.serve",
       "status": "MAPPED",
       "triggers": [
         {
           "surface": "cli",
-          "selector": "tlib serve",
+          "selector": "trans-state serve",
           "event": "exec",
           "evidence": [
             "src/main.rs:185"
@@ -410,14 +410,14 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
-      "action": "cli.tlib.verify_hashes",
+      "app": "trans-state",
+      "commit": "a74a3e0",
+      "action": "cli.trans-state.verify_hashes",
       "status": "MAPPED",
       "triggers": [
         {
           "surface": "cli",
-          "selector": "tlib verify_hashes",
+          "selector": "trans-state verify_hashes",
           "event": "exec",
           "evidence": [
             "src/main.rs:167"
@@ -440,8 +440,8 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
+      "app": "trans-state",
+      "commit": "a74a3e0",
       "action": "http.get_graphql_sdl",
       "status": "MAPPED",
       "triggers": [
@@ -470,8 +470,8 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
+      "app": "trans-state",
+      "commit": "a74a3e0",
       "action": "http.get_health",
       "status": "MAPPED",
       "triggers": [
@@ -500,8 +500,8 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
+      "app": "trans-state",
+      "commit": "a74a3e0",
       "action": "http.get_v1_apps",
       "status": "MAPPED",
       "triggers": [
@@ -530,8 +530,8 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
+      "app": "trans-state",
+      "commit": "a74a3e0",
       "action": "http.post_graphql",
       "status": "MAPPED",
       "triggers": [
@@ -597,8 +597,8 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
+      "app": "trans-state",
+      "commit": "a74a3e0",
       "action": "http.post_v1_before",
       "status": "MAPPED",
       "triggers": [
@@ -664,8 +664,8 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
+      "app": "trans-state",
+      "commit": "a74a3e0",
       "action": "http.post_v1_before_command",
       "status": "MAPPED",
       "triggers": [
@@ -731,8 +731,8 @@
     },
     {
       "dsl_version": "0.1",
-      "app": "tlib",
-      "commit": "a3b418d",
+      "app": "trans-state",
+      "commit": "a74a3e0",
       "action": "http.post_v1_resolve",
       "status": "MAPPED",
       "triggers": [

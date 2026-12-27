@@ -3,14 +3,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
-use tlib::frontend::LanguageFrontend;
-use tlib::frontends::c_cli::CCliFrontend;
-use tlib::schema::{
+use trans_state::frontend::LanguageFrontend;
+use trans_state::frontends::c_cli::CCliFrontend;
+use trans_state::schema::{
     Atomicity, EffectOp, MappingStatus, Outcome, Reversibility, Scope, Surface, TransitionLibrary,
 };
-use tlib::vocab::validate_predicate;
-use tlib::walker::compile_library;
-use tlib::yaml::to_canonical_yaml;
+use trans_state::vocab::validate_predicate;
+use trans_state::walker::compile_library;
+use trans_state::yaml::to_canonical_yaml;
 
 static NEXT_TMP_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -22,7 +22,7 @@ impl TempDir {
     fn new(prefix: &str) -> Self {
         let id = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "tlib_c_cli_{prefix}_{}_{id}",
+            "trans_state_c_cli_{prefix}_{}_{id}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&path);
@@ -72,7 +72,7 @@ fn assert_all_guards_valid(lib: &TransitionLibrary) {
     }
 }
 
-fn has_guard(guards: &[tlib::schema::ConditionGuard], pred: &str, val: serde_json::Value) -> bool {
+fn has_guard(guards: &[trans_state::schema::ConditionGuard], pred: &str, val: serde_json::Value) -> bool {
     guards.iter().any(|g| g.predicate == pred && g.value == val)
 }
 

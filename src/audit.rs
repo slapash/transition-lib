@@ -1,4 +1,4 @@
-//! Deterministic static security, atomicity, IPC, and shared-state auditor (`tlib audit`).
+//! Deterministic static security, atomicity, IPC, and shared-state auditor (`trans-state audit`).
 //!
 //! Consumes any `TransitionLibrary` (from any of the 14 frontends) and emits
 //! severity-ranked findings in human-readable text, JSON, or SARIF 2.1.0.
@@ -349,7 +349,7 @@ pub fn audit_library(lib: &TransitionLibrary) -> AuditReport {
 pub fn format_audit_text(report: &AuditReport) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "tlib audit: {} (commit {}, frontends: {})\n",
+        "trans-state audit: {} (commit {}, frontends: {})\n",
         report.app,
         report.commit,
         report.frontends.join(", ")
@@ -442,7 +442,7 @@ pub fn format_audit_sarif(report: &AuditReport) -> Value {
             {
                 "tool": {
                     "driver": {
-                        "name": "tlib",
+                        "name": "trans-state",
                         "informationUri": "https://github.com/slapash/transition-lib",
                         "rules": rules
                     }

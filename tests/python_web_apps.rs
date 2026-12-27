@@ -1,14 +1,14 @@
 use std::path::Path;
 
-use tlib::frontend::{FrontendRegistry, LanguageFrontend};
-use tlib::frontends::python_web::PythonWebFrontend;
-use tlib::schema::{ActionTransition, EffectOp, Surface, TransitionLibrary};
-use tlib::vocab::validate_predicate;
+use trans_state::frontend::{FrontendRegistry, LanguageFrontend};
+use trans_state::frontends::python_web::PythonWebFrontend;
+use trans_state::schema::{ActionTransition, EffectOp, Surface, TransitionLibrary};
+use trans_state::vocab::validate_predicate;
 
 fn extract_with_python_web(repo_root: &Path) -> TransitionLibrary {
     let mut reg = FrontendRegistry::empty();
     reg.register(Box::new(PythonWebFrontend));
-    tlib::extract_repo_with_registry(&reg, repo_root, Some("python-web"), None)
+    trans_state::extract_repo_with_registry(&reg, repo_root, Some("python-web"), None)
         .expect("python-web extraction should succeed")
 }
 
@@ -62,7 +62,7 @@ fn assert_http_triggers(lib: &TransitionLibrary) {
 
 fn python_web_temp_dir(label: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "tlib_pyweb_test_{}_{}",
+        "trans_state_pyweb_test_{}_{}",
         label,
         std::process::id()
     ));

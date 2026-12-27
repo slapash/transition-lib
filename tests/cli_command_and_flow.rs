@@ -1,4 +1,4 @@
-//! Integration tests for `tlib::cli_bind` and auto-populated `next_actions` in `tlib::compose`.
+//! Integration tests for `trans_state::cli_bind` and auto-populated `next_actions` in `trans_state::compose`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -6,9 +6,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use tlib::cli_bind::{before_command, parse_cli_command};
-use tlib::compose::ServiceIndex;
-use tlib::schema::{
+use trans_state::cli_bind::{before_command, parse_cli_command};
+use trans_state::compose::ServiceIndex;
+use trans_state::schema::{
     ActionTransition, Atomicity, Branch, ConditionGuard, Effect, EffectOp, LibrarySummary,
     MappingStatus, Outcome, Reversibility, Scope, Surface, Timing, TimingPhase, TransitionLibrary,
     Trigger,
@@ -256,11 +256,11 @@ fn parse_prefixes_rm_rsync_dd_and_generic_out_flag() {
     assert!(dd_res.has_irreversible);
     assert_eq!(dd_res.matching_branches[0].effects[0].target, "fs:/tmp/img.bin");
 
-    let tlib_cmd = parse_cli_command("tlib extract --out foo.json");
-    assert_eq!(tlib_cmd.binary, "tlib");
-    assert_eq!(tlib_cmd.args, vec!["extract"]);
+    let ts_cmd = parse_cli_command("trans-state extract --out foo.json");
+    assert_eq!(ts_cmd.binary, "trans-state");
+    assert_eq!(ts_cmd.args, vec!["extract"]);
     assert_eq!(
-        tlib_cmd.bound_targets.get("<out>").map(String::as_str),
+        ts_cmd.bound_targets.get("<out>").map(String::as_str),
         Some("fs:foo.json")
     );
 }
@@ -269,13 +269,13 @@ fn parse_prefixes_rm_rsync_dd_and_generic_out_flag() {
 fn before_command_resolves_bundled_manifest_indexed_commands() {
     let mut index = ServiceIndex::new();
     index.add_library(load_manifest("ffmpeg.transitions.json"));
-    index.add_library(load_manifest("tlib.transitions.json"));
+    index.add_library(load_manifest("trans-state.transitions.json"));
 
-    // Bundled tlib self-audit manifest resolves its own CLI subcommand.
-    let tlib_res = before_command(&index, "tlib extract --out foo.json", &BTreeMap::new(), 0);
-    assert_eq!(tlib_res.matched_app.as_deref(), Some("tlib"));
-    assert_eq!(tlib_res.matched_action.as_deref(), Some("cli.tlib.extract"));
-    assert!(!tlib_res.blocks_on_stdin);
+    // Bundled trans-state self-audit manifest resolves its own CLI subcommand.
+    let ts_res = before_command(&index, "trans-state extract --out foo.json", &BTreeMap::new(), 0);
+    assert_eq!(ts_res.matched_app.as_deref(), Some("trans-state"));
+    assert_eq!(ts_res.matched_action.as_deref(), Some("cli.trans-state.extract"));
+    assert!(!ts_res.blocks_on_stdin);
 
     // Bundled ffmpeg manifest takes precedence over built-in heuristics.
     let ffmpeg_res = before_command(&index, "ffmpeg -y -i in.mp4 out.mp4", &BTreeMap::new(), 0);

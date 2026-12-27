@@ -1,11 +1,11 @@
 # Transition Library DSL v0 (`dsl_version: "0.1"`)
 
-This specification defines the JSON manifest format emitted by `tlib extract` and consumed by
-`tlib before`, `before-cmd`, `resolve`, `diff`, `verify-hashes`, `graphql`, and `serve`.
+This specification defines the JSON manifest format emitted by `trans-state extract` and consumed by
+`trans-state before`, `before-cmd`, `resolve`, `diff`, `verify-hashes`, `graphql`, and `serve`.
 
 The DSL is language-neutral: manifests describe **what an external actor can trigger**, **which
 conditions guard each resulting branch**, and **which side effects occur, when, and whether they
-are reversible**. It is produced statically; `tlib` never executes the target application.
+are reversible**. It is produced statically; TransState never executes the target application.
 
 ## 1. Top-level manifest (`TransitionLibrary`)
 
@@ -14,7 +14,7 @@ A manifest is a single UTF-8 JSON object. Field order in generated manifests is 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `dsl_version` | string | Always `"0.1"` for this version of the DSL. |
-| `app` | string | Application identifier supplied at extraction time (e.g. `"ffmpeg"`, `"tlib"`). |
+| `app` | string | Application identifier supplied at extraction time (e.g. `"ffmpeg"`, `"trans-state"`). |
 | `commit` | string | Source revision identifier recorded at extraction time (short git hash when available). |
 | `frontends` | array of string | Frontend IDs that contributed actions, sorted/deduplicated. |
 | `summary` | object | See §1.1. |
@@ -190,7 +190,7 @@ Given a map of predicate values `given`:
 5. Unknown action lookups return `status: NOT_MAPPED`, `has_unknown: true`, and no matching
    branches.
 
-`tlib before` answers for a known `(app, action)`. `tlib before-cmd` first maps a CLI command line
+`trans-state before` answers for a known `(app, action)`. `trans-state before-cmd` first maps a CLI command line
 to an action via manifest triggers (or built-in CLI heuristics when no manifest matches) and then
 applies the same semantics.
 
@@ -205,7 +205,7 @@ applies the same semantics.
 - Extraction is deterministic: repeating extraction on the same source produces byte-identical
   output.
 
-## 7. Regression diff (`tlib diff`)
+## 7. Regression diff (`trans-state diff`)
 
 `diff_libraries(old, new)` reports `risk_level` and structured change lists:
 
@@ -237,9 +237,9 @@ versions of the action to have at least one `mutated` branch.
 - Manifests are static approximations. They do not model runtime data flow, dynamic dispatch
   beyond frontend heuristics, or behavior of external binaries invoked through opaque commands;
   such cases surface as unknowns/`not_mapped` rather than inferred facts.
-- Frontend coverage is finite (see `tlib frontends`). Unsupported languages yield no actions or
+- Frontend coverage is finite (see `trans-state frontends`). Unsupported languages yield no actions or
   explicit `not_mapped` records where the frontend can still discover entry points.
 - The HTTP server is intentionally minimal (single-threaded, bounded request bodies and I/O
   timeouts) and is not hardened as a public internet service.
-- Only the FFmpeg reference manifest and the `tlib` self-audit manifest are shipped in this
+- Only the FFmpeg reference manifest and the `trans-state` self-audit manifest are shipped in this
   repository; other applications and OS manifests are not published here.

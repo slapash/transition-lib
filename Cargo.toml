@@ -1,9 +1,17 @@
 [package]
-name = "tlib"
+name = "trans-state"
 version = "0.1.0"
 edition = "2024"
 description = "Deterministic static extractor of software state transitions for AI agents"
 license = "MIT"
+
+[lib]
+name = "trans_state"
+path = "src/lib.rs"
+
+[[bin]]
+name = "trans-state"
+path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

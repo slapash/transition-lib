@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use tlib::compose::ServiceIndex;
-use tlib::graphql::execute_graphql;
-use tlib::schema::TransitionLibrary;
-use tlib::serve::start_server;
+use trans_state::compose::ServiceIndex;
+use trans_state::graphql::execute_graphql;
+use trans_state::schema::TransitionLibrary;
+use trans_state::serve::start_server;
 
 fn build_index() -> ServiceIndex {
     let ffmpeg: TransitionLibrary = serde_json::from_str(include_str!(

@@ -1,4 +1,4 @@
-//! Vertical-slice verification suite for the pure-Rust `tlib` extractor.
+//! Vertical-slice verification suite for the pure-Rust `trans-state` extractor.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -7,13 +7,13 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::Statement;
 use serde_json::json;
 
-use tlib::adapters::web_js::normalize_guard;
-use tlib::extract_action_with_registry;
-use tlib::frontend::{FrontendRegistry, LanguageFrontend};
-use tlib::frontends::js::{LineIndex, parse_js};
-use tlib::ir::{IrEntry, IrProgram, IrStmt};
-use tlib::query::TransitionStore;
-use tlib::schema::{
+use trans_state::adapters::web_js::normalize_guard;
+use trans_state::extract_action_with_registry;
+use trans_state::frontend::{FrontendRegistry, LanguageFrontend};
+use trans_state::frontends::js::{LineIndex, parse_js};
+use trans_state::ir::{IrEntry, IrProgram, IrStmt};
+use trans_state::query::TransitionStore;
+use trans_state::schema::{
     ConditionGuard, Effect, EffectOp, MappingStatus, Outcome, Reversibility, Scope, Surface,
     Timing, Trigger,
 };
@@ -151,7 +151,7 @@ function bind() {
     let lines = LineIndex::new("synthetic.js", src);
     let alloc = Allocator::default();
     let prog = parse_js(&alloc, &lines.source, true);
-    let discovered = tlib::adapters::web_js::discover_all_event_bindings(&prog, &lines);
+    let discovered = trans_state::adapters::web_js::discover_all_event_bindings(&prog, &lines);
     assert_eq!(discovered.mapped.len(), 0);
     assert_eq!(discovered.not_mapped.len(), 3);
     assert!(discovered.not_mapped.iter().all(|n| n.evidence.starts_with("synthetic.js:")));

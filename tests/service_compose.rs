@@ -1,4 +1,4 @@
-//! Integration tests for `tlib::compose` and `tlib::serve`.
+//! Integration tests for `trans_state::compose` and `trans_state::serve`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -9,12 +9,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use tlib::compose::{project_fields, BeforeRequest, ServiceIndex};
-use tlib::schema::{
+use trans_state::compose::{project_fields, BeforeRequest, ServiceIndex};
+use trans_state::schema::{
     ActionTransition, Branch, ConditionGuard, Effect, EffectOp, LibrarySummary, MappingStatus,
     Outcome, Reversibility, Scope, Surface, Timing, TimingPhase, TransitionLibrary, Trigger,
 };
-use tlib::serve::start_server;
+use trans_state::serve::start_server;
 
 fn make_library(
     app: &str,
@@ -592,7 +592,7 @@ fn load_json_dir_loads_sorted_transition_manifests() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("tlib_compose_test_{nanos}"));
+    let dir = std::env::temp_dir().join(format!("trans_state_compose_test_{nanos}"));
     fs::create_dir_all(&dir).unwrap();
 
     let lib1 = synthetic_systemd_library();

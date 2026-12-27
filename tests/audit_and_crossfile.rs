@@ -1,20 +1,20 @@
-//! Integration tests for cross-file JS/TS resolution, shared-state tracking, and `tlib audit` (text/JSON/SARIF).
+//! Integration tests for cross-file JS/TS resolution, shared-state tracking, and `trans-state audit` (text/JSON/SARIF).
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tlib::audit::{AuditSeverity, audit_library, format_audit_sarif, format_audit_text};
-use tlib::extract_repo_with_registry;
-use tlib::frontend::FrontendRegistry;
-use tlib::schema::{Atomicity, Branch, Effect, EffectOp, MappingStatus, Outcome, Reversibility, Scope, Surface, Timing, TransitionLibrary, ActionTransition, Trigger};
+use trans_state::audit::{AuditSeverity, audit_library, format_audit_sarif, format_audit_text};
+use trans_state::extract_repo_with_registry;
+use trans_state::frontend::FrontendRegistry;
+use trans_state::schema::{Atomicity, Branch, Effect, EffectOp, MappingStatus, Outcome, Reversibility, Scope, Surface, Timing, TransitionLibrary, ActionTransition, Trigger};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn make_temp_dir(label: &str) -> PathBuf {
     let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("tlib_audit_{pid}_{n}_{label}"));
+    let dir = std::env::temp_dir().join(format!("trans_state_audit_{pid}_{n}_{label}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -135,7 +135,7 @@ ipcMain.on(CH_MISMATCH, () => {});
 
     let sarif = format_audit_sarif(&report);
     assert_eq!(sarif["version"], "2.1.0");
-    assert_eq!(sarif["runs"][0]["tool"]["driver"]["name"], "tlib");
+    assert_eq!(sarif["runs"][0]["tool"]["driver"]["name"], "trans-state");
     assert!(sarif["runs"][0]["results"].as_array().unwrap().len() >= 4);
 }
 
@@ -146,7 +146,7 @@ fn audit_detects_destructive_delete_before_rename() {
         app: "installer".into(),
         commit: "abc1234".into(),
         frontends: vec!["gui-desktop-ipc".into()],
-        summary: tlib::schema::LibrarySummary {
+        summary: trans_state::schema::LibrarySummary {
             total_entry_points: 1,
             total_actions: 1,
             mapped_actions: 1,
@@ -180,7 +180,7 @@ fn audit_detects_destructive_delete_before_rename() {
                         target: "fs:&marker_path".into(),
                         reversible: Reversibility::No,
                         timing: Timing {
-                            when: tlib::schema::TimingPhase::Immediate,
+                            when: trans_state::schema::TimingPhase::Immediate,
                             delay: None,
                             cancellable_by: None,
                             atomicity: Some(Atomicity::NonTransactionalSideEffect),

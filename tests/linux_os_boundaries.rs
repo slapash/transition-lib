@@ -13,11 +13,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 
-use tlib::schema::{
+use trans_state::schema::{
     EffectOp, MappingStatus, Outcome, Reversibility, Surface, TimingPhase,
 };
-use tlib::vocab::validate_predicate;
-use tlib::yaml::to_canonical_yaml;
+use trans_state::vocab::validate_predicate;
+use trans_state::yaml::to_canonical_yaml;
 
 struct TempDir {
     path: PathBuf,
@@ -28,7 +28,7 @@ impl TempDir {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "tlib_linux_os_boundaries_{}_{}_{}",
+            "trans_state_linux_os_boundaries_{}_{}_{}",
             std::process::id(),
             label,
             id
@@ -101,7 +101,7 @@ fn polkit_policy_extracts_guards_descriptions_and_exec_path() {
 "#,
     );
 
-    let lib = tlib::extract_repo(dir.path()).unwrap();
+    let lib = trans_state::extract_repo(dir.path()).unwrap();
     assert_eq!(lib.frontends, vec!["linux-os"]);
     let by_action: BTreeMap<_, _> = lib
         .actions
@@ -199,7 +199,7 @@ fn dbus_service_coexists_with_systemd_service() {
         "[Unit]\nDescription=Example delegated daemon\n\n[Service]\nType=simple\nExecStart=/usr/libexec/example-delegated\nRestart=on-failure\n",
     );
 
-    let lib = tlib::extract_repo(dir.path()).unwrap();
+    let lib = trans_state::extract_repo(dir.path()).unwrap();
     let by_action: BTreeMap<_, _> = lib
         .actions
         .iter()
@@ -264,7 +264,7 @@ fn dbus_interface_xml_emits_honest_unknown_effects_and_skips_non_dbus_xml() {
         r#"<?xml version="1.0"?><settings><interfaces><item>eth0</item></interfaces></settings>"#,
     );
 
-    let lib = tlib::extract_repo(dir.path()).unwrap();
+    let lib = trans_state::extract_repo(dir.path()).unwrap();
     let by_action: BTreeMap<_, _> = lib
         .actions
         .iter()
@@ -308,7 +308,7 @@ SUBSYSTEM=="misc", TAG+="systemd", ENV{SYSTEMD_WANTS}="example-misc.service"
 "#,
     );
 
-    let lib = tlib::extract_repo(dir.path()).unwrap();
+    let lib = trans_state::extract_repo(dir.path()).unwrap();
     let by_action: BTreeMap<_, _> = lib
         .actions
         .iter()
@@ -382,8 +382,8 @@ fn combined_extraction_is_byte_deterministic() {
         "ACTION==\"add\", SYMLINK+=\"det0\"\n",
     );
 
-    let y1 = to_canonical_yaml(&tlib::extract_repo(dir.path()).unwrap());
-    let y2 = to_canonical_yaml(&tlib::extract_repo(dir.path()).unwrap());
+    let y1 = to_canonical_yaml(&trans_state::extract_repo(dir.path()).unwrap());
+    let y2 = to_canonical_yaml(&trans_state::extract_repo(dir.path()).unwrap());
     assert_eq!(y1, y2);
 }
 

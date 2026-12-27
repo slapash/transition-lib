@@ -4,18 +4,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tlib::extract_repo_with_registry;
-use tlib::frontend::{FrontendRegistry, LanguageFrontend};
-use tlib::frontends::gui_desktop_ipc::GuiDesktopIpcFrontend;
-use tlib::schema::{EffectOp, Outcome, Reversibility, Scope, Surface, TransitionLibrary};
-use tlib::vocab::validate_predicate;
+use trans_state::extract_repo_with_registry;
+use trans_state::frontend::{FrontendRegistry, LanguageFrontend};
+use trans_state::frontends::gui_desktop_ipc::GuiDesktopIpcFrontend;
+use trans_state::schema::{EffectOp, Outcome, Reversibility, Scope, Surface, TransitionLibrary};
+use trans_state::vocab::validate_predicate;
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn make_temp_dir(label: &str) -> PathBuf {
     let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("tlib_gui_desktop_ipc_{pid}_{n}_{label}"));
+    let dir = std::env::temp_dir().join(format!("trans_state_gui_desktop_ipc_{pid}_{n}_{label}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -51,7 +51,7 @@ fn assert_all_guards_valid(lib: &TransitionLibrary) {
     }
 }
 
-fn find_action<'a>(lib: &'a TransitionLibrary, name: &str) -> &'a tlib::schema::ActionTransition {
+fn find_action<'a>(lib: &'a TransitionLibrary, name: &str) -> &'a trans_state::schema::ActionTransition {
     lib.actions
         .iter()
         .find(|a| a.action == name)
@@ -439,10 +439,10 @@ fn real_hca_luanti_electron_desktop_app() {
 }
 
 #[test]
-fn supports_returns_false_for_tlib_plain_js_and_fake_rust_strings() {
+fn supports_returns_false_for_trans_state_plain_js_and_fake_rust_strings() {
     let fe = GuiDesktopIpcFrontend;
 
-    // 1. tlib itself must return false (even though gui_desktop_ipc.rs mentions tauri/electron!)
+    // 1. trans-state itself must return false (even though gui_desktop_ipc.rs mentions tauri/electron!)
     assert!(!fe.supports(Path::new(env!("CARGO_MANIFEST_DIR"))));
 
     // 2. Plain non-Electron JS repo
@@ -493,7 +493,7 @@ fn main() {
 
 #[test]
 fn gui_electron_frontend_resolves_injected_ipc_const_channels_and_hof_handlers() {
-    use tlib::frontends::gui_desktop_ipc::GuiElectronFrontend;
+    use trans_state::frontends::gui_desktop_ipc::GuiElectronFrontend;
 
     let dir = make_temp_dir("electron_upgrades");
     let _guard = TempDirGuard(dir.clone());

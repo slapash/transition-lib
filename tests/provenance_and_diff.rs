@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
-use tlib::diff::{EffectRef, GuardChange, RiskLevel, diff_libraries};
-use tlib::hash::{
+use trans_state::diff::{EffectRef, GuardChange, RiskLevel, diff_libraries};
+use trans_state::hash::{
     collect_evidence_paths, hash_evidence_files, sha256_bytes, sha256_file, verify_manifest_hashes,
 };
-use tlib::schema::{
+use trans_state::schema::{
     ActionTransition, Branch, ConditionGuard, Effect, EffectOp, LibrarySummary, MappingStatus,
     NotMappedSurface, Outcome, Reversibility, Scope, Surface, Timing, TransitionLibrary, Trigger,
 };
@@ -122,7 +122,7 @@ fn sha256_matches_fips_180_4_known_vectors() {
 
 #[test]
 fn sha256_file_matches_sha256_bytes_across_streaming_boundary() {
-    let dir = unique_temp_dir("tlib-sha256-file");
+    let dir = unique_temp_dir("trans-state-sha256-file");
     let path = dir.join("large.bin");
     // Larger than the 8192-byte streaming buffer to exercise multi-chunk updates.
     let data: Vec<u8> = (0..20_000).map(|i| (i % 251) as u8).collect();
@@ -201,7 +201,7 @@ fn collect_evidence_paths_scans_all_fields_and_filters_unsafe_entries() {
 
 #[test]
 fn synthetic_evidence_hashing_and_verification_succeed() {
-    let dir = unique_temp_dir("tlib-hash-ok");
+    let dir = unique_temp_dir("trans-state-hash-ok");
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::write(
         dir.join("src/app.js"),
@@ -247,7 +247,7 @@ fn synthetic_evidence_hashing_and_verification_succeed() {
 
 #[test]
 fn verify_manifest_hashes_detects_tampering_missing_and_traversal() {
-    let dir = unique_temp_dir("tlib-hash-tamper");
+    let dir = unique_temp_dir("trans-state-hash-tamper");
     fs::create_dir_all(dir.join("src")).unwrap();
     let rel = "src/app.js";
     let file_path = dir.join(rel);

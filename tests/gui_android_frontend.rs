@@ -2,18 +2,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tlib::extract_repo_with_registry;
-use tlib::frontend::{FrontendRegistry, LanguageFrontend};
-use tlib::frontends::gui_android::GuiAndroidFrontend;
-use tlib::schema::{EffectOp, Reversibility, Scope, Surface, TimingPhase, TransitionLibrary};
-use tlib::vocab::validate_predicate;
+use trans_state::extract_repo_with_registry;
+use trans_state::frontend::{FrontendRegistry, LanguageFrontend};
+use trans_state::frontends::gui_android::GuiAndroidFrontend;
+use trans_state::schema::{EffectOp, Reversibility, Scope, Surface, TimingPhase, TransitionLibrary};
+use trans_state::vocab::validate_predicate;
 
 static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 fn make_temp_dir(label: &str) -> PathBuf {
     let id = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "tlib_gui_android_{label}_{}_{id}",
+        "trans_state_gui_android_{label}_{}_{id}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&dir);
@@ -566,9 +566,9 @@ fn real_tv_remote_android_repo() {
 fn negative_supports_rejects_non_android_repos() {
     let fe = GuiAndroidFrontend;
 
-    // Must reject tlib itself
+    // Must reject trans-state itself
     let self_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    assert!(!fe.supports(self_root), "must reject tlib repo itself");
+    assert!(!fe.supports(self_root), "must reject trans-state repo itself");
 
     // Must reject GTK repo
     let gtk_root = make_temp_dir("neg_gtk");

@@ -351,7 +351,7 @@ impl Parser {
                     }
                 }
             } else if kw == "mutation" || kw == "subscription" {
-                return Err(format!("`{kw}` operations are not supported; tlib is read-only"));
+                return Err(format!("`{kw}` operations are not supported; trans-state is read-only"));
             }
         }
         self.parse_selection_set()
