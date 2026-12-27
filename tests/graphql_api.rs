@@ -1,47 +1,24 @@
 //! GraphQL API integration tests (in-process + live HTTP `POST /graphql`).
+//! Uses only the bundled FFmpeg manifest shipped with the repository.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 use tlib::compose::ServiceIndex;
-use tlib::extract_repo_with_registry;
-use tlib::frontend::FrontendRegistry;
 use tlib::graphql::execute_graphql;
+use tlib::schema::TransitionLibrary;
 use tlib::serve::start_server;
 
-fn build_combined_index() -> ServiceIndex {
-    let reg = FrontendRegistry::default();
+fn build_index() -> ServiceIndex {
+    let ffmpeg: TransitionLibrary = serde_json::from_str(include_str!(
+        "../manifests/ffmpeg.transitions.json"
+    ))
+    .expect("bundled ffmpeg manifest must parse");
     let mut index = ServiceIndex::new();
-    let cal = extract_repo_with_registry(
-        &reg,
-        Path::new("/home/omar/workspace/calendar-app"),
-        None,
-        Some("calendar-app"),
-    )
-    .unwrap();
-    index.add_library(cal);
-
-    let systemd_dir = Path::new("/usr/lib/systemd/system");
-    let dbus_dir = Path::new("/usr/share/dbus-1/system-services");
-    if systemd_dir.is_dir() && dbus_dir.is_dir() {
-        index.add_library(
-            extract_repo_with_registry(&reg, systemd_dir, Some("linux-os"), Some("fedora-systemd"))
-                .unwrap(),
-        );
-        index.add_library(
-            extract_repo_with_registry(
-                &reg,
-                dbus_dir,
-                Some("linux-os"),
-                Some("fedora-dbus-services"),
-            )
-            .unwrap(),
-        );
-    }
+    index.add_library(ffmpeg);
     index
 }
 
@@ -73,14 +50,14 @@ fn http_req(addr: SocketAddr, method: &str, path: &str, body: Option<&str>) -> (
 }
 
 #[test]
-fn graphql_selective_nested_query_on_calendar_app() {
-    let index = build_combined_index();
+fn graphql_selective_nested_query_on_ffmpeg_manifest() {
+    let index = build_index();
     let query = r#"
         {
-          action(app: "calendar-app", name: "ui.deleteEvent") {
+          action(app: "ffmpeg", name: "cli.ffmpeg") {
             status
-            hasIrreversible(given: { ui.editing_event: true, user.confirm_dialog: "accepted", auth.session_valid: true, net.backend_reachable: true })
-            transitions(given: { ui.editing_event: true, user.confirm_dialog: "cancelled" }) {
+            hasIrreversible(given: { cli.output_kind: "file", os.path_exists: true, cli.interactive: false, cli.overwrite_mode: "force" })
+            transitions(given: { cli.output_kind: "file", os.path_exists: true, cli.interactive: true, cli.overwrite_mode: "prompt", cli.stdin_tty: true, user.confirm_dialog: "cancelled" }) {
               id
               outcome
               effects { op target }
@@ -100,47 +77,47 @@ fn graphql_selective_nested_query_on_calendar_app() {
     assert_eq!(act_obj.len(), 3);
     let branches = act["transitions"].as_array().unwrap();
     assert_eq!(branches.len(), 1);
-    assert_eq!(branches[0]["id"], "confirm_cancelled");
+    assert_eq!(branches[0]["id"], "noop_3");
     assert_eq!(branches[0]["outcome"], "noop");
     assert!(branches[0].get("guards").is_none(), "unrequested `guards` must be omitted");
 }
 
 #[test]
 fn graphql_variables_aliases_resolve_and_not_mapped() {
-    let index = build_combined_index();
+    let index = build_index();
     let query = r#"
-        query CheckDelete($g: JSON) {
-          found: resolve(query: "Supprimer", surface: "ui") {
+        query CheckFfmpeg($g: JSON) {
+          found: resolve(query: "ffmpeg", surface: "cli") {
             app
             action
             trigger { selector label }
           }
-          del: action(app: "calendar-app", name: "ui.deleteEvent") {
+          del: action(app: "ffmpeg", name: "cli.ffmpeg") {
             missingConditions(given: $g) { predicate observe }
           }
-          ghost: action(app: "calendar-app", name: "ui.doesNotExist") {
+          ghost: action(app: "ffmpeg", name: "cli.doesNotExist") {
             status
             hasUnknown
           }
         }
     "#;
-    let vars = json!({ "g": { "ui.editing_event": true } });
+    let vars = json!({ "g": { "cli.output_kind": "file" } });
     let res = execute_graphql(&index, query, Some(&vars));
     assert!(res.get("errors").is_none(), "unexpected errors: {res}");
 
     let found = res["data"]["found"].as_array().unwrap();
-    assert!(found.iter().any(|m| m["action"] == "ui.deleteEvent"));
+    assert!(found.iter().any(|m| m["action"] == "cli.ffmpeg"));
 
     let missing = res["data"]["del"]["missingConditions"].as_array().unwrap();
-    assert!(missing.iter().any(|m| m["predicate"] == "user.confirm_dialog"));
+    assert!(missing.iter().any(|m| m["predicate"] == "os.path_exists"));
 
     assert_eq!(res["data"]["ghost"]["status"], "NOT_MAPPED");
     assert_eq!(res["data"]["ghost"]["hasUnknown"], true);
 }
 
 #[test]
-fn graphql_http_endpoint_composes_real_fedora_dbus_to_systemd() {
-    let index = Arc::new(build_combined_index());
+fn graphql_http_endpoint_serves_sdl_query_and_before_command() {
+    let index = Arc::new(build_index());
     let mut server = start_server("127.0.0.1:0", index).unwrap();
 
     // 1. SDL schema endpoint
@@ -148,22 +125,19 @@ fn graphql_http_endpoint_composes_real_fedora_dbus_to_systemd() {
     assert_eq!(st_sdl, 200);
     assert!(sdl_body["sdl"].as_str().unwrap().contains("type ActionView"));
 
-    // 2. Live POST /graphql querying apps + cross-manifest Fedora D-Bus -> systemd
+    // 2. Live POST /graphql querying apps, action, and CLI command prediction
     let req_body = json!({
         "query": r#"{
             apps { app totalActions }
-            fstrim: action(app: "fedora-systemd", name: "os.systemd.timer.fstrim") {
+            action(app: "ffmpeg", name: "cli.ffmpeg") {
                 status
-                hasIrreversible(depth: 1)
+                hasIrreversible(given: { cli.output_kind: "file", os.path_exists: true, cli.interactive: false, cli.overwrite_mode: "force" })
             }
-            udisks: action(app: "fedora-dbus-services", name: "os.dbus.service.org_freedesktop_UDisks2") {
-                linked(depth: 1) {
-                    viaTarget
-                    app
-                    action
-                    hasUnknown
-                    transitions { effects { op target } }
-                }
+            beforeCommand(cmd: "ffmpeg -y -i in.mp4 out.mp4", given: { os.path_exists: true }) {
+                matchedApp
+                matchedAction
+                status
+                hasIrreversible
             }
         }"#
     })
@@ -174,19 +148,10 @@ fn graphql_http_endpoint_composes_real_fedora_dbus_to_systemd() {
     assert!(body.get("errors").is_none(), "GraphQL errors: {body}");
 
     let apps = body["data"]["apps"].as_array().unwrap();
-    assert!(apps.iter().any(|a| a["app"] == "calendar-app"));
-
-    if Path::new("/usr/lib/systemd/system/fstrim.timer").is_file() {
-        assert_eq!(body["data"]["fstrim"]["hasIrreversible"], true);
-    }
-    if Path::new("/usr/share/dbus-1/system-services/org.freedesktop.UDisks2.service").is_file() {
-        let links = body["data"]["udisks"]["linked"].as_array().unwrap();
-        assert!(
-            links
-                .iter()
-                .any(|l| l["app"] == "fedora-systemd" && l["action"] == "os.systemd.service.udisks2")
-        );
-    }
+    assert!(apps.iter().any(|a| a["app"] == "ffmpeg" && a["totalActions"] == 4));
+    assert_eq!(body["data"]["action"]["hasIrreversible"], true);
+    assert_eq!(body["data"]["beforeCommand"]["matchedApp"], "ffmpeg");
+    assert_eq!(body["data"]["beforeCommand"]["matchedAction"], "cli.ffmpeg");
 
     server.stop();
 }

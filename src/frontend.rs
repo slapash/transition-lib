@@ -7,6 +7,9 @@
 use std::path::Path;
 
 use crate::frontends::c_cli::CCliFrontend;
+use crate::frontends::gui_desktop_ipc::GuiDesktopIpcFrontend;
+use crate::frontends::gui_gtk::GuiGtkFrontend;
+use crate::frontends::gui_qt::GuiQtFrontend;
 use crate::frontends::js_oxc::JsOxcFrontend;
 use crate::frontends::linux_os::LinuxOsFrontend;
 use crate::frontends::python_cli::PythonCliFrontend;
@@ -50,6 +53,9 @@ impl Default for FrontendRegistry {
         reg.register(Box::new(LinuxOsFrontend));
         reg.register(Box::new(RustFrontend));
         reg.register(Box::new(CCliFrontend));
+        reg.register(Box::new(GuiGtkFrontend));
+        reg.register(Box::new(GuiQtFrontend));
+        reg.register(Box::new(GuiDesktopIpcFrontend));
         reg
     }
 }

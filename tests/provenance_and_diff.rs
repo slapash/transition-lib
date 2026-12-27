@@ -2,12 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use tlib::diff::{EffectRef, GuardChange, RiskLevel, diff_libraries};
-use tlib::extract_repo;
 use tlib::hash::{
     collect_evidence_paths, hash_evidence_files, sha256_bytes, sha256_file, verify_manifest_hashes,
 };
@@ -15,8 +14,6 @@ use tlib::schema::{
     ActionTransition, Branch, ConditionGuard, Effect, EffectOp, LibrarySummary, MappingStatus,
     NotMappedSurface, Outcome, Reversibility, Scope, Surface, Timing, TransitionLibrary, Trigger,
 };
-
-const CALENDAR_APP: &str = "/home/omar/workspace/calendar-app";
 
 fn unique_temp_dir(prefix: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -203,14 +200,34 @@ fn collect_evidence_paths_scans_all_fields_and_filters_unsafe_entries() {
 }
 
 #[test]
-fn calendar_app_evidence_hashing_and_verification_succeed() {
-    let repo = Path::new(CALENDAR_APP);
-    let mut lib = extract_repo(repo).unwrap();
-    let hashes = hash_evidence_files(repo, &lib.actions, &lib.not_mapped);
-    assert!(
-        !hashes.is_empty(),
-        "expected calendar-app to yield hashed evidence files"
+fn synthetic_evidence_hashing_and_verification_succeed() {
+    let dir = unique_temp_dir("tlib-hash-ok");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("src/app.js"),
+        b"export function save() { return true; }\n",
+    )
+    .unwrap();
+
+    let mut lib = sample_library(
+        vec![sample_action(
+            "ui.save",
+            vec![Branch {
+                id: "saved".to_string(),
+                guards: vec![],
+                effects: vec![sample_effect(EffectOp::Update, "db:event", Reversibility::Yes)],
+                outcome: Outcome::Mutated,
+                evidence: vec!["src/app.js:1".to_string()],
+                next_actions: vec![],
+                blocks_on_stdin: None,
+            }],
+            0,
+        )],
+        vec![],
     );
+
+    let hashes = hash_evidence_files(&dir, &lib.actions, &lib.not_mapped);
+    assert_eq!(hashes.len(), 1);
     for (rel, digest) in &hashes {
         assert!(!rel.starts_with('/'), "path must be relative: {rel}");
         assert!(!rel.contains(".."), "path must not contain '..': {rel}");
@@ -219,11 +236,13 @@ fn calendar_app_evidence_hashing_and_verification_succeed() {
     }
 
     lib.source_hashes = hashes;
-    let report = verify_manifest_hashes(repo, &lib);
+    let report = verify_manifest_hashes(&dir, &lib);
     assert!(report.ok, "expected valid manifest report, got {report:?}");
     assert_eq!(report.checked, lib.source_hashes.len());
     assert!(report.mismatched.is_empty());
     assert!(report.missing_files.is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

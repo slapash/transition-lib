@@ -1,20 +1,20 @@
 //! Integration tests for `tlib::cli_bind` and auto-populated `next_actions` in `tlib::compose`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use serde_json::{Value, json};
 
 use tlib::cli_bind::{before_command, parse_cli_command};
-use tlib::compose::{BeforeRequest, ServiceIndex};
+use tlib::compose::ServiceIndex;
 use tlib::schema::{
     ActionTransition, Atomicity, Branch, ConditionGuard, Effect, EffectOp, LibrarySummary,
     MappingStatus, Outcome, Reversibility, Scope, Surface, Timing, TimingPhase, TransitionLibrary,
     Trigger,
 };
 
-const MANIFESTS_DIR: &str = "/home/omar/workspace/transition-lib/manifests";
+const MANIFESTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/manifests");
 
 fn load_manifest(name: &str) -> TransitionLibrary {
     let path = Path::new(MANIFESTS_DIR).join(name);
@@ -266,44 +266,22 @@ fn parse_prefixes_rm_rsync_dd_and_generic_out_flag() {
 }
 
 #[test]
-fn before_command_resolves_manifest_indexed_commands() {
+fn before_command_resolves_bundled_manifest_indexed_commands() {
     let mut index = ServiceIndex::new();
-    index.add_library(load_manifest("fedora-systemd.transitions.json"));
-    index.add_library(load_manifest("calendar-app.transitions.json"));
+    index.add_library(load_manifest("ffmpeg.transitions.json"));
     index.add_library(load_manifest("tlib.transitions.json"));
 
-    // Real systemd service command
-    let sys_res = before_command(
-        &index,
-        "sudo systemctl start fstrim.service",
-        &given_map(&[("os.is_container", json!(false))]),
-        0,
-    );
-    assert_eq!(sys_res.matched_app.as_deref(), Some("fedora-systemd"));
-    assert_eq!(
-        sys_res.matched_action.as_deref(),
-        Some("os.systemd.service.fstrim")
-    );
-    assert_eq!(sys_res.status, MappingStatus::Mapped);
-    assert!(sys_res.has_irreversible);
-    assert_eq!(sys_res.bound_given.get("os.is_root"), Some(&json!(true)));
-    assert!(!sys_res.blocks_on_stdin);
-
-    // Real calendar-app CLI script
-    let cal_res = before_command(
-        &index,
-        "./scripts/invite.py remove a@b.com",
-        &BTreeMap::new(),
-        0,
-    );
-    assert_eq!(cal_res.matched_app.as_deref(), Some("calendar-app"));
-    assert_eq!(cal_res.matched_action.as_deref(), Some("cli.invite.remove"));
-    assert!(!cal_res.blocks_on_stdin);
-
-    // Real tlib CLI command
+    // Bundled tlib self-audit manifest resolves its own CLI subcommand.
     let tlib_res = before_command(&index, "tlib extract --out foo.json", &BTreeMap::new(), 0);
     assert_eq!(tlib_res.matched_app.as_deref(), Some("tlib"));
     assert_eq!(tlib_res.matched_action.as_deref(), Some("cli.tlib.extract"));
+    assert!(!tlib_res.blocks_on_stdin);
+
+    // Bundled ffmpeg manifest takes precedence over built-in heuristics.
+    let ffmpeg_res = before_command(&index, "ffmpeg -y -i in.mp4 out.mp4", &BTreeMap::new(), 0);
+    assert_eq!(ffmpeg_res.matched_app.as_deref(), Some("ffmpeg"));
+    assert_eq!(ffmpeg_res.matched_action.as_deref(), Some("cli.ffmpeg"));
+    assert_ne!(ffmpeg_res.status, MappingStatus::NotMapped);
 }
 
 #[test]
@@ -388,8 +366,7 @@ fn manifest_ffmpeg_takes_precedence_and_substitutes_placeholders() {
 
 #[test]
 fn unknown_command_returns_not_mapped_and_has_unknown() {
-    let mut index = ServiceIndex::new();
-    index.add_library(load_manifest("calendar-app.transitions.json"));
+    let index = ServiceIndex::new();
 
     let res = before_command(&index, "mysterytool --zap", &BTreeMap::new(), 0);
     assert_eq!(res.binary, "mysterytool");
@@ -403,62 +380,60 @@ fn unknown_command_returns_not_mapped_and_has_unknown() {
 }
 
 #[test]
-fn calendar_app_auto_populates_dialog_next_actions() {
-    let mut index = ServiceIndex::new();
-    index.add_library(load_manifest("calendar-app.transitions.json"));
-
-    for opener in ["ui.openEditEvent", "ui.openNewEvent"] {
-        let res = index.before_composed(&BeforeRequest {
-            app: "calendar-app".into(),
-            action: opener.into(),
-            given: BTreeMap::new(),
-            depth: 0,
-            fields: None,
-        });
-        assert!(!res.matching_branches.is_empty(), "{opener} should have branches");
-        let next: BTreeSet<&str> = res.matching_branches[0]
-            .next_actions
-            .iter()
-            .map(String::as_str)
-            .collect();
-        for expected in ["ui.closeEventDialog", "ui.deleteEvent", "ui.saveEvent"] {
-            assert!(
-                next.contains(expected),
-                "{opener} should unlock {expected}, got {next:?}"
-            );
-        }
-        // Verify sorted and deduplicated
-        let list = &res.matching_branches[0].next_actions;
-        let mut sorted = list.clone();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(list, &sorted, "next_actions must be sorted and deduplicated");
-    }
-
-    let mcp_open = index
-        .get_action("calendar-app", "ui.openMcpDialog")
-        .expect("missing ui.openMcpDialog");
-    let mcp_next: BTreeSet<&str> = mcp_open.branches[0]
-        .next_actions
-        .iter()
-        .map(String::as_str)
-        .collect();
-    assert!(mcp_next.contains("ui.closeMcpDialog"));
-    assert!(mcp_next.contains("ui.copyMcpUrl"));
-}
-
-#[test]
 fn cancellable_by_populates_next_actions_and_preserves_existing() {
     let mut index = ServiceIndex::new();
-    index.add_library(load_manifest("fedora-systemd.transitions.json"));
+
+    // A manifest timer effect carries cancellable_by; indexing must surface it as a next action.
+    let timer = ActionTransition {
+        dsl_version: "0.1".into(),
+        app: "system-app".into(),
+        commit: "1".into(),
+        action: "os.systemd.timer.demo".into(),
+        status: MappingStatus::Mapped,
+        triggers: vec![Trigger {
+            surface: Surface::Cli,
+            selector: "systemctl start demo.timer".into(),
+            event: "exec".into(),
+            evidence: vec!["demo.timer:1".into()],
+            role: None,
+            label: None,
+            context: None,
+        }],
+        branches: vec![Branch {
+            id: "run".into(),
+            guards: Vec::new(),
+            effects: vec![Effect {
+                op: EffectOp::StateChange,
+                target: "proc:systemd/demo.timer".into(),
+                reversible: Reversibility::Yes,
+                timing: Timing {
+                    when: TimingPhase::Recurring,
+                    delay: None,
+                    cancellable_by: Some("systemctl stop demo.timer".into()),
+                    atomicity: None,
+                    on_cancel: None,
+                },
+                evidence: vec!["demo.timer:5".into()],
+                scope: Scope::Single,
+                detail: None,
+                expires: None,
+            }],
+            outcome: Outcome::Mutated,
+            evidence: vec!["demo.timer:5".into()],
+            next_actions: Vec::new(),
+            blocks_on_stdin: None,
+        }],
+        unknown_count: 0,
+    };
+    index.add_library(make_library("system-app", "1", vec![timer]));
 
     let timer = index
-        .get_action("fedora-systemd", "os.systemd.timer.fstrim")
-        .expect("missing fstrim timer");
+        .get_action("system-app", "os.systemd.timer.demo")
+        .expect("missing demo timer");
     assert!(
         timer.branches[0]
             .next_actions
-            .contains(&"systemctl stop fstrim.timer".to_string()),
+            .contains(&"systemctl stop demo.timer".to_string()),
         "expected cancellable_by command in next_actions, got {:?}",
         timer.branches[0].next_actions
     );

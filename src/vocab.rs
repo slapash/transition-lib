@@ -262,6 +262,32 @@ pub const VOCABULARY: &[PredicateSpec] = &[
         observe: "Check whether the target job/prompt ID exists in the active or pending queue.",
         kind: PredicateDomain::Bool,
     },
+    // Native GUI predicates
+    PredicateSpec {
+        name: "ui.document_modified",
+        observe: "Check whether the active document/editor buffer has unsaved changes.",
+        kind: PredicateDomain::Bool,
+    },
+    PredicateSpec {
+        name: "ui.selection_non_empty",
+        observe: "Check whether at least one item/row/text span is selected in the active view.",
+        kind: PredicateDomain::Bool,
+    },
+    PredicateSpec {
+        name: "user.file_dialog",
+        observe: "Depends on the user/agent selecting a path or cancelling the native file chooser dialog.",
+        kind: PredicateDomain::Enum(&["selected", "cancelled"]),
+    },
+    PredicateSpec {
+        name: "os.trash_supported",
+        observe: "Check whether the target filesystem supports moving items to the OS trash bin.",
+        kind: PredicateDomain::Bool,
+    },
+    PredicateSpec {
+        name: "ipc.channel_authorized",
+        observe: "Check whether the desktop IPC channel/command is permitted by preload/capability policy.",
+        kind: PredicateDomain::Bool,
+    },
 ];
 
 pub fn validate_predicate(name: &str, value: &Value) -> bool {

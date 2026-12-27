@@ -1,0 +1,721 @@
+{
+  "dsl_version": "0.1",
+  "app": "tlib",
+  "commit": "ac41307",
+  "frontends": [
+    "rust"
+  ],
+  "summary": {
+    "total_entry_points": 16,
+    "total_actions": 16,
+    "mapped_actions": 16,
+    "partial_actions": 0,
+    "not_mapped_surfaces": 0,
+    "actions_with_irreversible_effects": 1,
+    "total_unknowns": 0
+  },
+  "source_hashes": {
+    "src/main.rs": "85f15a8dd92a580e685d7d0ae1856d3a06e096d4faa3fc644d56ce51dae5909f",
+    "src/serve.rs": "62170baf31f32e390522aa985bbd38283227582f667f44d3a7933f488e8e5caa"
+  },
+  "actions": [
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "cli.tlib.before",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "tlib before",
+          "event": "exec",
+          "evidence": [
+            "src/main.rs:77"
+          ],
+          "role": "cli_subcommand",
+          "label": "Query `before(action, given)` against a repo or a directory of `*.transitions.json` manifests",
+          "context": "src/main.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "cli.tlib.before_cmd",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "tlib before_cmd",
+          "event": "exec",
+          "evidence": [
+            "src/main.rs:118"
+          ],
+          "role": "cli_subcommand",
+          "label": "Parse a concrete CLI command (e.g. `ffmpeg -y -i in.mp4 out.mp4`) and predict its transition",
+          "context": "src/main.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "cli.tlib.diff",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "tlib diff",
+          "event": "exec",
+          "evidence": [
+            "src/main.rs:131"
+          ],
+          "role": "cli_subcommand",
+          "label": "Diff two versioned `*.transitions.json` manifests for security/behavior regressions",
+          "context": "src/main.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "cli.tlib.extract",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "tlib extract",
+          "event": "exec",
+          "evidence": [
+            "src/main.rs:59"
+          ],
+          "role": "cli_subcommand",
+          "label": "Statically extract ALL actions in a repo/directory (or one action via --handler)",
+          "context": "src/main.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "created",
+          "guards": [
+            {
+              "predicate": "cli.arg_provided",
+              "value": true,
+              "evidence": "src/main.rs:210",
+              "raw_expr": "--out <path> provided"
+            }
+          ],
+          "effects": [
+            {
+              "op": "CREATE",
+              "target": "fs:<parent_dir>",
+              "reversible": "yes",
+              "timing": {
+                "when": "immediate"
+              },
+              "evidence": [
+                "src/main.rs:212"
+              ],
+              "scope": "single",
+              "detail": "create parent directories via std::fs::create_dir_all"
+            },
+            {
+              "op": "UPDATE",
+              "target": "fs:<out_path>",
+              "reversible": "no",
+              "timing": {
+                "when": "immediate"
+              },
+              "evidence": [
+                "src/main.rs:214"
+              ],
+              "scope": "single",
+              "detail": "write/overwrite file via std::fs::write (no overwrite prompt)"
+            }
+          ],
+          "outcome": "mutated",
+          "evidence": [
+            "src/main.rs:214"
+          ]
+        },
+        {
+          "id": "noop",
+          "guards": [
+            {
+              "predicate": "cli.arg_provided",
+              "value": false,
+              "evidence": "src/main.rs:210",
+              "raw_expr": "--out omitted (stdout only)"
+            }
+          ],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "cli.tlib.frontends",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "tlib frontends",
+          "event": "exec",
+          "evidence": [
+            "src/main.rs:165"
+          ],
+          "role": "cli_subcommand",
+          "label": "List registered swappable language frontends",
+          "context": "src/main.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "cli.tlib.graphql",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "tlib graphql",
+          "event": "exec",
+          "evidence": [
+            "src/main.rs:149"
+          ],
+          "role": "cli_subcommand",
+          "label": "Execute a GraphQL query against a directory of `*.transitions.json` manifests",
+          "context": "src/main.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "cli.tlib.resolve",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "tlib resolve",
+          "event": "exec",
+          "evidence": [
+            "src/main.rs:105"
+          ],
+          "role": "cli_subcommand",
+          "label": "Resolve a UI selector/label, CLI command, MCP tool, or D-Bus name to action IDs",
+          "context": "src/main.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "cli.tlib.serve",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "tlib serve",
+          "event": "exec",
+          "evidence": [
+            "src/main.rs:158"
+          ],
+          "role": "cli_subcommand",
+          "label": "Run the HTTP/JSON + GraphQL queryable transition service over `*.transitions.json` manifests",
+          "context": "src/main.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "completed",
+          "guards": [],
+          "effects": [
+            {
+              "op": "STATE_CHANGE",
+              "target": "net:tcp/<bind_addr>",
+              "reversible": "yes",
+              "timing": {
+                "when": "recurring",
+                "delay": "long_running_http_server",
+                "cancellable_by": "proc:signal/SIGTERM"
+              },
+              "evidence": [
+                "src/main.rs:347",
+                "src/serve.rs:118"
+              ],
+              "scope": "global",
+              "detail": "bind TCP HTTP/GraphQL listener socket"
+            }
+          ],
+          "outcome": "mutated",
+          "evidence": [
+            "src/main.rs:347"
+          ]
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "cli.tlib.verify_hashes",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "tlib verify_hashes",
+          "event": "exec",
+          "evidence": [
+            "src/main.rs:140"
+          ],
+          "role": "cli_subcommand",
+          "label": "Verify SHA-256 source-file provenance hashes recorded in a `*.transitions.json` manifest",
+          "context": "src/main.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "http.get_graphql_sdl",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "http",
+          "selector": "GET /graphql/sdl",
+          "event": "http_request",
+          "evidence": [
+            "src/serve.rs:273"
+          ],
+          "role": "http_route",
+          "label": "HTTP GET /graphql/sdl",
+          "context": "src/serve.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "http.get_health",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "http",
+          "selector": "GET /health",
+          "event": "http_request",
+          "evidence": [
+            "src/serve.rs:236"
+          ],
+          "role": "http_route",
+          "label": "HTTP GET /health",
+          "context": "src/serve.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "http.get_v1_apps",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "http",
+          "selector": "GET /v1/apps",
+          "event": "http_request",
+          "evidence": [
+            "src/serve.rs:244"
+          ],
+          "role": "http_route",
+          "label": "HTTP GET /v1/apps",
+          "context": "src/serve.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "http.post_graphql",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "http",
+          "selector": "POST /graphql",
+          "event": "http_request",
+          "evidence": [
+            "src/serve.rs:262"
+          ],
+          "role": "http_route",
+          "label": "HTTP POST /graphql",
+          "context": "src/serve.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [
+            {
+              "predicate": "input.json_valid",
+              "value": true,
+              "evidence": "src/serve.rs:262",
+              "raw_expr": "serde_json::from_slice(...) == Ok(_)"
+            }
+          ],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        },
+        {
+          "id": "rejected",
+          "guards": [
+            {
+              "predicate": "input.json_valid",
+              "value": false,
+              "evidence": "src/serve.rs:262",
+              "raw_expr": "serde_json::from_slice(...) == Err(_)"
+            }
+          ],
+          "effects": [
+            {
+              "op": "REJECTED",
+              "target": "net:http/response",
+              "reversible": "yes",
+              "timing": {
+                "when": "immediate"
+              },
+              "evidence": [
+                "src/serve.rs:262"
+              ],
+              "scope": "single",
+              "detail": "400 Bad Request on malformed JSON payload"
+            }
+          ],
+          "outcome": "rejected",
+          "evidence": [
+            "src/serve.rs:262"
+          ]
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "http.post_v1_before",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "http",
+          "selector": "POST /v1/before",
+          "event": "http_request",
+          "evidence": [
+            "src/serve.rs:287"
+          ],
+          "role": "http_route",
+          "label": "HTTP POST /v1/before",
+          "context": "src/serve.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [
+            {
+              "predicate": "input.json_valid",
+              "value": true,
+              "evidence": "src/serve.rs:287",
+              "raw_expr": "serde_json::from_slice(...) == Ok(_)"
+            }
+          ],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        },
+        {
+          "id": "rejected",
+          "guards": [
+            {
+              "predicate": "input.json_valid",
+              "value": false,
+              "evidence": "src/serve.rs:287",
+              "raw_expr": "serde_json::from_slice(...) == Err(_)"
+            }
+          ],
+          "effects": [
+            {
+              "op": "REJECTED",
+              "target": "net:http/response",
+              "reversible": "yes",
+              "timing": {
+                "when": "immediate"
+              },
+              "evidence": [
+                "src/serve.rs:287"
+              ],
+              "scope": "single",
+              "detail": "400 Bad Request on malformed JSON payload"
+            }
+          ],
+          "outcome": "rejected",
+          "evidence": [
+            "src/serve.rs:287"
+          ]
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "http.post_v1_before_command",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "http",
+          "selector": "POST /v1/before-command",
+          "event": "http_request",
+          "evidence": [
+            "src/serve.rs:274"
+          ],
+          "role": "http_route",
+          "label": "HTTP POST /v1/before-command",
+          "context": "src/serve.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [
+            {
+              "predicate": "input.json_valid",
+              "value": true,
+              "evidence": "src/serve.rs:275",
+              "raw_expr": "serde_json::from_slice(...) == Ok(_)"
+            }
+          ],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        },
+        {
+          "id": "rejected",
+          "guards": [
+            {
+              "predicate": "input.json_valid",
+              "value": false,
+              "evidence": "src/serve.rs:275",
+              "raw_expr": "serde_json::from_slice(...) == Err(_)"
+            }
+          ],
+          "effects": [
+            {
+              "op": "REJECTED",
+              "target": "net:http/response",
+              "reversible": "yes",
+              "timing": {
+                "when": "immediate"
+              },
+              "evidence": [
+                "src/serve.rs:275"
+              ],
+              "scope": "single",
+              "detail": "400 Bad Request on malformed JSON payload"
+            }
+          ],
+          "outcome": "rejected",
+          "evidence": [
+            "src/serve.rs:287"
+          ]
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "ac41307",
+      "action": "http.post_v1_resolve",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "http",
+          "selector": "POST /v1/resolve",
+          "event": "http_request",
+          "evidence": [
+            "src/serve.rs:251"
+          ],
+          "role": "http_route",
+          "label": "HTTP POST /v1/resolve",
+          "context": "src/serve.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [
+            {
+              "predicate": "input.json_valid",
+              "value": true,
+              "evidence": "src/serve.rs:251",
+              "raw_expr": "serde_json::from_slice(...) == Ok(_)"
+            }
+          ],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        },
+        {
+          "id": "rejected",
+          "guards": [
+            {
+              "predicate": "input.json_valid",
+              "value": false,
+              "evidence": "src/serve.rs:251",
+              "raw_expr": "serde_json::from_slice(...) == Err(_)"
+            }
+          ],
+          "effects": [
+            {
+              "op": "REJECTED",
+              "target": "net:http/response",
+              "reversible": "yes",
+              "timing": {
+                "when": "immediate"
+              },
+              "evidence": [
+                "src/serve.rs:251"
+              ],
+              "scope": "single",
+              "detail": "400 Bad Request on malformed JSON payload"
+            }
+          ],
+          "outcome": "rejected",
+          "evidence": [
+            "src/serve.rs:251"
+          ]
+        }
+      ],
+      "unknown_count": 0
+    }
+  ],
+  "not_mapped": []
+}

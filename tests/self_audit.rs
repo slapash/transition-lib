@@ -7,7 +7,7 @@ use tlib::extract_repo;
 use tlib::graphql::execute_graphql;
 use tlib::schema::EffectOp;
 
-const SELF_REPO: &str = "/home/omar/workspace/transition-lib";
+const SELF_REPO: &str = env!("CARGO_MANIFEST_DIR");
 
 #[test]
 fn tlib_self_audit_verifies_hardened_invariants() {

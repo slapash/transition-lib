@@ -1,4 +1,8 @@
 pub mod c_cli;
+pub mod gui_common;
+pub mod gui_desktop_ipc;
+pub mod gui_gtk;
+pub mod gui_qt;
 pub mod html;
 pub mod js;
 pub mod js_oxc;

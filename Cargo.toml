@@ -3,6 +3,7 @@ name = "tlib"
 version = "0.1.0"
 edition = "2024"
 description = "Deterministic static extractor of software state transitions for AI agents"
+license = "MIT"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

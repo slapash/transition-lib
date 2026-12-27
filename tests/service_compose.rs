@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,8 +15,6 @@ use tlib::schema::{
     Outcome, Reversibility, Scope, Surface, Timing, TimingPhase, TransitionLibrary, Trigger,
 };
 use tlib::serve::start_server;
-
-const CALENDAR_REPO: &str = "/home/omar/workspace/calendar-app";
 
 fn make_library(
     app: &str,
@@ -368,10 +365,168 @@ fn synthetic_cycle_library() -> TransitionLibrary {
     make_library("cycle-app", "cyc1", vec!["linux-os"], vec![a, b], 0)
 }
 
+fn synthetic_demo_library() -> TransitionLibrary {
+    let ui_delete = ActionTransition {
+        dsl_version: "0.1".into(),
+        app: "demo-app".into(),
+        commit: "demo001".into(),
+        action: "ui.deleteEvent".into(),
+        status: MappingStatus::Mapped,
+        triggers: vec![Trigger {
+            surface: Surface::Ui,
+            selector: "#btnDelete".into(),
+            event: "click".into(),
+            evidence: vec!["pb_public/app.js:120".into()],
+            role: Some("button".into()),
+            label: Some("Supprimer".into()),
+            context: None,
+        }],
+        branches: vec![
+            Branch {
+                id: "confirm_cancelled".into(),
+                guards: vec![ConditionGuard {
+                    predicate: "user.confirm_dialog".into(),
+                    value: json!("cancelled"),
+                    evidence: "pb_public/app.js:129".into(),
+                    raw_expr: None,
+                }],
+                effects: vec![],
+                outcome: Outcome::Noop,
+                evidence: vec!["pb_public/app.js:129".into()],
+                next_actions: vec![],
+                blocks_on_stdin: None,
+            },
+            Branch {
+                id: "deleted".into(),
+                guards: vec![
+                    ConditionGuard {
+                        predicate: "ui.editing_event".into(),
+                        value: json!(true),
+                        evidence: "pb_public/app.js:124".into(),
+                        raw_expr: None,
+                    },
+                    ConditionGuard {
+                        predicate: "user.confirm_dialog".into(),
+                        value: json!("accepted"),
+                        evidence: "pb_public/app.js:129".into(),
+                        raw_expr: None,
+                    },
+                    ConditionGuard {
+                        predicate: "auth.session_valid".into(),
+                        value: json!(true),
+                        evidence: "pb_public/app.js:131".into(),
+                        raw_expr: None,
+                    },
+                    ConditionGuard {
+                        predicate: "net.backend_reachable".into(),
+                        value: json!(true),
+                        evidence: "pb_public/app.js:132".into(),
+                        raw_expr: None,
+                    },
+                ],
+                effects: vec![Effect {
+                    op: EffectOp::Delete,
+                    target: "db:pocketbase/events/:id".into(),
+                    reversible: Reversibility::No,
+                    timing: Timing::immediate(),
+                    evidence: vec!["pb_public/app.js:134".into()],
+                    scope: Scope::Single,
+                    detail: None,
+                    expires: None,
+                }],
+                outcome: Outcome::Mutated,
+                evidence: vec!["pb_public/app.js:124".into()],
+                next_actions: vec![],
+                blocks_on_stdin: None,
+            },
+        ],
+        unknown_count: 0,
+    };
+
+    let mcp_delete = ActionTransition {
+        dsl_version: "0.1".into(),
+        app: "demo-app".into(),
+        commit: "demo001".into(),
+        action: "mcp.delete_event".into(),
+        status: MappingStatus::Mapped,
+        triggers: vec![Trigger {
+            surface: Surface::Mcp,
+            selector: "DELETE_EVENT".into(),
+            event: "call".into(),
+            evidence: vec!["pb_hooks/main.pb.js:80".into()],
+            role: None,
+            label: None,
+            context: None,
+        }],
+        branches: vec![Branch {
+            id: "deleted".into(),
+            guards: vec![],
+            effects: vec![Effect {
+                op: EffectOp::Delete,
+                target: "db:pocketbase/events/:id".into(),
+                reversible: Reversibility::No,
+                timing: Timing::immediate(),
+                evidence: vec!["pb_hooks/main.pb.js:84".into()],
+                scope: Scope::Single,
+                detail: None,
+                expires: None,
+            }],
+            outcome: Outcome::Mutated,
+            evidence: vec!["pb_hooks/main.pb.js:84".into()],
+            next_actions: vec![],
+            blocks_on_stdin: None,
+        }],
+        unknown_count: 0,
+    };
+
+    let shell_dev = ActionTransition {
+        dsl_version: "0.1".into(),
+        app: "demo-app".into(),
+        commit: "demo001".into(),
+        action: "shell.scripts_dev".into(),
+        status: MappingStatus::Partial,
+        triggers: vec![Trigger {
+            surface: Surface::Cli,
+            selector: "./scripts/dev.sh".into(),
+            event: "exec".into(),
+            evidence: vec!["scripts/dev.sh:1".into()],
+            role: None,
+            label: None,
+            context: None,
+        }],
+        branches: vec![Branch {
+            id: "run".into(),
+            guards: vec![],
+            effects: vec![Effect {
+                op: EffectOp::UnknownEffect,
+                target: "proc:external/dev-script".into(),
+                reversible: Reversibility::Unknown,
+                timing: Timing::immediate(),
+                evidence: vec!["scripts/dev.sh:4".into()],
+                scope: Scope::Unknown,
+                detail: Some("script delegates to an external command".into()),
+                expires: None,
+            }],
+            outcome: Outcome::Unknown,
+            evidence: vec!["scripts/dev.sh:4".into()],
+            next_actions: vec![],
+            blocks_on_stdin: None,
+        }],
+        unknown_count: 1,
+    };
+
+    make_library(
+        "demo-app",
+        "demo001",
+        vec!["js-oxc", "shell-posix"],
+        vec![ui_delete, mcp_delete, shell_dev],
+        0,
+    )
+}
+
 fn build_combined_index() -> ServiceIndex {
     let mut index = ServiceIndex::new();
-    let cal_lib = tlib::extract_repo(Path::new(CALENDAR_REPO)).unwrap();
-    index.add_library(cal_lib);
+    index.add_library(synthetic_demo_library());
     index.add_library(synthetic_systemd_library());
     index
 }
@@ -422,7 +577,7 @@ fn multi_manifest_ingestion_and_list_apps() {
     assert_eq!(apps.len(), 2);
 
     let names: BTreeSet<&str> = apps.iter().map(|a| a.app.as_str()).collect();
-    assert!(names.contains("calendar-app"));
+    assert!(names.contains("demo-app"));
     assert!(names.contains("linux-host"));
 
     let host = apps.iter().find(|a| a.app == "linux-host").unwrap();
@@ -468,7 +623,7 @@ fn resolve_matches_ui_mcp_systemd_dbus_and_desktop() {
     let index = build_combined_index();
 
     // UI French label "Supprimer"
-    let ui_matches = index.resolve(Some(Surface::Ui), "Supprimer", Some("calendar-app"));
+    let ui_matches = index.resolve(Some(Surface::Ui), "Supprimer", Some("demo-app"));
     assert!(
         ui_matches.iter().any(|m| m.action == "ui.deleteEvent" && m.trigger.selector == "#btnDelete"),
         "expected ui.deleteEvent for 'Supprimer', got {ui_matches:?}"
@@ -477,7 +632,7 @@ fn resolve_matches_ui_mcp_systemd_dbus_and_desktop() {
     // MCP tool name (case-insensitive substring)
     let mcp_matches = index.resolve(Some(Surface::Mcp), "DELETE_EVENT", None);
     assert!(
-        mcp_matches.iter().any(|m| m.app == "calendar-app" && m.action == "mcp.delete_event"),
+        mcp_matches.iter().any(|m| m.app == "demo-app" && m.action == "mcp.delete_event"),
         "expected mcp.delete_event, got {mcp_matches:?}"
     );
 
@@ -559,7 +714,7 @@ fn before_composed_propagates_irreversible_across_systemd_timer_and_stays_cycle_
     assert_eq!(d1_container.linked_effects.len(), 1);
     assert_eq!(d1_container.linked_effects[0].matching_branches[0].id, "skipped_in_container");
 
-    // Cross-manifest chain: dbus -> polkit -> proc:exec/./scripts/dev.sh (in calendar-app!)
+    // Cross-manifest chain: dbus -> polkit -> proc:exec/./scripts/dev.sh (in demo-app!)
     let chain = index.before_composed(&BeforeRequest {
         app: "linux-host".into(),
         action: "os.dbus.udisks2".into(),
@@ -571,7 +726,7 @@ fn before_composed_propagates_irreversible_across_systemd_timer_and_stays_cycle_
     assert_eq!(chain.linked_effects.len(), 1);
     assert_eq!(chain.linked_effects[0].action, "os.polkit.udisks2_mount");
     assert_eq!(chain.linked_effects[0].linked_effects.len(), 1);
-    assert_eq!(chain.linked_effects[0].linked_effects[0].app, "calendar-app");
+    assert_eq!(chain.linked_effects[0].linked_effects[0].app, "demo-app");
     assert_eq!(chain.linked_effects[0].linked_effects[0].action, "shell.scripts_dev");
 
     // Cycle safety: alpha -> beta -> alpha with huge depth clamped to MAX_COMPOSE_DEPTH (4)
@@ -595,7 +750,7 @@ fn before_composed_propagates_irreversible_across_systemd_timer_and_stays_cycle_
 fn selective_field_projection_returns_only_requested_keys() {
     let index = build_combined_index();
     let res = index.before_composed(&BeforeRequest {
-        app: "calendar-app".into(),
+        app: "demo-app".into(),
         action: "ui.deleteEvent".into(),
         given: BTreeMap::new(),
         depth: 0,
@@ -648,7 +803,7 @@ fn http_server_round_trip_and_error_handling() {
     let resolve_req = json!({
         "surface": "ui",
         "query": "Supprimer",
-        "app": "calendar-app"
+        "app": "demo-app"
     })
     .to_string();
     let (code, body) = http_post_json(addr, "/v1/resolve", &resolve_req, "content-length");
@@ -682,7 +837,7 @@ fn http_server_round_trip_and_error_handling() {
 
     // POST /v1/before on unknown action -> NOT_MAPPED + has_unknown: true
     let unmapped_req = json!({
-        "app": "calendar-app",
+        "app": "demo-app",
         "action": "ui.nonExistent"
     })
     .to_string();
