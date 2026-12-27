@@ -103,7 +103,14 @@ pub fn extract_repo_with_registry(
 ) -> Result<TransitionLibrary, String> {
     let app = app_name
         .map(str::to_string)
-        .or_else(|| repo_root.file_name().map(|n| n.to_string_lossy().to_string()))
+        .or_else(|| {
+            fs::canonicalize(repo_root)
+                .ok()
+                .as_deref()
+                .unwrap_or(repo_root)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+        })
         .unwrap_or_else(|| "app".into());
     let commit = git_short_sha(repo_root);
     let (ir, used_frontends) = registry.lower_matching(repo_root, only_frontend)?;
@@ -128,7 +135,14 @@ pub fn extract_action_with_registry(
 ) -> Result<ActionTransition, String> {
     let app = app_name
         .map(str::to_string)
-        .or_else(|| repo_root.file_name().map(|n| n.to_string_lossy().to_string()))
+        .or_else(|| {
+            fs::canonicalize(repo_root)
+                .ok()
+                .as_deref()
+                .unwrap_or(repo_root)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+        })
         .unwrap_or_else(|| "app".into());
     let commit = git_short_sha(repo_root);
     let (ir, _) = registry.lower_matching(repo_root, only_frontend)?;

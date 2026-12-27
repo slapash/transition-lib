@@ -14,8 +14,8 @@ use serde_json::json;
 use crate::frontend::LanguageFrontend;
 use crate::ir::{IrEntry, IrProgram, IrStmt};
 use crate::schema::{
-    ConditionGuard, Effect, EffectOp, NotMappedSurface, Outcome, Reversibility, Scope, Surface,
-    Timing, TimingPhase, Trigger,
+    Atomicity, ConditionGuard, Effect, EffectOp, NotMappedSurface, Outcome, Reversibility, Scope,
+    Surface, Timing, TimingPhase, Trigger,
 };
 
 pub struct RustFrontend;
@@ -387,10 +387,26 @@ fn extract_clap_subcommands(src: &str) -> Vec<(String, Option<String>, usize)> {
     out
 }
 
+fn line_matches_arm_pattern(line: &str, arm_pattern: &str) -> bool {
+    let mut start = 0;
+    while let Some(pos) = line[start..].find(arm_pattern) {
+        let end = start + pos + arm_pattern.len();
+        let next_is_ident = line[end..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !next_is_ident {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
 fn extract_match_arm_body(src: &str, arm_pattern: &str) -> Option<(usize, String)> {
     let lines: Vec<&str> = src.lines().collect();
     for (idx, &line) in lines.iter().enumerate() {
-        if line.contains(arm_pattern) {
+        if line_matches_arm_pattern(line, arm_pattern) {
             // Find the `=>` and capture the braced arm block
             for j in idx..lines.len().min(idx + 15) {
                 if lines[j].contains("=>") {
@@ -508,7 +524,10 @@ fn lower_rust_body(
                 op: EffectOp::Update,
                 target: "fs:<out_path>".into(),
                 reversible: Reversibility::No,
-                timing: Timing::immediate(),
+                timing: Timing {
+                    atomicity: Some(Atomicity::NonTransactionalSideEffect),
+                    ..Timing::immediate()
+                },
                 evidence: vec![ev],
                 scope: Scope::Single,
                 detail: Some("write/overwrite file via std::fs::write (no overwrite prompt)".into()),
