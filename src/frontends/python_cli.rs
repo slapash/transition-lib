@@ -4,7 +4,7 @@
 //! parses `argparse` subcommands & choices, follows interprocedural function calls
 //! (e.g. `issue -> record`), and maps filesystem, HTTP/PocketBase API, and subprocess sinks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -62,11 +62,14 @@ impl LanguageFrontend for PythonCliFrontend {
             let funcs = parse_python_functions(&src);
             let func_map: BTreeMap<String, &PyFunction> =
                 funcs.iter().map(|f| (f.name.clone(), f)).collect();
+            let module_vars = collect_module_state_vars(&src);
 
             // Lower every helper function in this script under a unique prefix
             for f in &funcs {
                 let key = format!("__pycli_{stem}_{}", f.name);
-                let lowered = lower_pycli_stmts(&f.body, &rel, &stem, &func_map);
+                let mut seen_reads = BTreeSet::new();
+                let lowered =
+                    lower_pycli_stmts(&f.body, &rel, &stem, &func_map, &module_vars, &mut seen_reads);
                 ir.functions.insert(key, lowered);
             }
 
@@ -77,7 +80,16 @@ impl LanguageFrontend for PythonCliFrontend {
                 for sub in subcommands {
                     let action = format!("cli.{stem}.{sub}");
                     let fn_key = format!("__pycli_{stem}_sub_{sub}");
-                    let stmts = lower_subcommand_path(main_fn, &sub, &rel, &stem, &func_map);
+                    let mut seen_reads = BTreeSet::new();
+                    let stmts = lower_subcommand_path(
+                        main_fn,
+                        &sub,
+                        &rel,
+                        &stem,
+                        &func_map,
+                        &module_vars,
+                        &mut seen_reads,
+                    );
                     ir.functions.insert(fn_key.clone(), stmts);
                     ir.entries.insert(
                         action.clone(),
@@ -124,23 +136,53 @@ impl LanguageFrontend for PythonCliFrontend {
 
 fn collect_python_cli_scripts(repo_root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let scripts_dir = repo_root.join("scripts");
-    if scripts_dir.is_dir()
-        && let Ok(rd) = fs::read_dir(&scripts_dir)
-    {
+    for (dir, allow_argparse_only) in [(repo_root.to_path_buf(), false), (repo_root.join("scripts"), true)] {
+        if !dir.is_dir() {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in rd.flatten() {
             let p = entry.path();
-            if p.is_file()
-                && p.extension().is_some_and(|e| e == "py")
-                && let Ok(src) = fs::read_to_string(&p)
-                && (src.contains("if __name__ ==") || src.contains("argparse"))
+            if !p.is_file() || !p.extension().is_some_and(|e| e == "py") {
+                continue;
+            }
+            let file_name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            if file_name.starts_with("test_")
+                || file_name.ends_with("_test.py")
+                || file_name == "conftest.py"
+                || file_name == "setup.py"
             {
+                continue;
+            }
+            let Ok(src) = fs::read_to_string(&p) else {
+                continue;
+            };
+            if has_main_guard(&src) || (allow_argparse_only && src.contains("argparse")) {
                 out.push(p);
             }
         }
     }
     out.sort();
+    out.dedup();
     out
+}
+
+fn has_main_guard(src: &str) -> bool {
+    src.lines().any(|line| {
+        let t = line.trim();
+        if t.starts_with('#') {
+            return false;
+        }
+        t.starts_with("if __name__ == \"__main__\"")
+            || t.starts_with("if __name__ == '__main__'")
+            || t.starts_with("if __name__==\"__main__\"")
+            || t.starts_with("if __name__=='__main__'")
+    })
 }
 
 fn discover_subcommands(src: &str) -> Vec<String> {
@@ -178,6 +220,8 @@ fn lower_subcommand_path(
     rel: &str,
     stem: &str,
     func_map: &BTreeMap<String, &PyFunction>,
+    module_vars: &BTreeSet<String>,
+    seen_reads: &mut BTreeSet<String>,
 ) -> Vec<IrStmt> {
     let mut out = Vec::new();
     let mut matched_branch = false;
@@ -189,19 +233,36 @@ fn lower_subcommand_path(
                 if is_subcommand_dispatch(test) {
                     if test.contains(&format!("\"{sub}\"")) || test.contains(&format!("'{sub}'")) {
                         matched_branch = true;
-                        out.extend(lower_pycli_stmts(body, rel, stem, func_map));
+                        out.extend(lower_pycli_stmts(
+                            body,
+                            rel,
+                            stem,
+                            func_map,
+                            module_vars,
+                            seen_reads,
+                        ));
                     }
                     continue;
                 }
                 // If we already matched an explicit subcommand earlier (e.g. `if args.action == "list": ... return`),
                 // keep non-dispatch guards relevant to fallthrough subcommands like `remove` in `invite.py`.
                 if !matched_branch {
-                    lower_pycli_if(test, *line, body, rel, stem, func_map, &mut out);
+                    lower_pycli_if(
+                        test,
+                        *line,
+                        body,
+                        rel,
+                        stem,
+                        func_map,
+                        module_vars,
+                        seen_reads,
+                        &mut out,
+                    );
                 }
             }
             other => {
                 if !matched_branch {
-                    lower_pycli_stmt(other, rel, stem, func_map, &mut out);
+                    lower_pycli_stmt(other, rel, stem, func_map, module_vars, seen_reads, &mut out);
                 }
             }
         }
@@ -219,32 +280,50 @@ fn lower_pycli_stmts(
     rel: &str,
     stem: &str,
     func_map: &BTreeMap<String, &PyFunction>,
+    module_vars: &BTreeSet<String>,
+    seen_reads: &mut BTreeSet<String>,
 ) -> Vec<IrStmt> {
     let mut out = Vec::new();
     for s in stmts {
-        lower_pycli_stmt(s, rel, stem, func_map, &mut out);
+        lower_pycli_stmt(s, rel, stem, func_map, module_vars, seen_reads, &mut out);
     }
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_pycli_stmt(
     stmt: &PyStmt,
     rel: &str,
     stem: &str,
     func_map: &BTreeMap<String, &PyFunction>,
+    module_vars: &BTreeSet<String>,
+    seen_reads: &mut BTreeSet<String>,
     out: &mut Vec<IrStmt>,
 ) {
     match stmt {
         PyStmt::If { test, line, body } => {
-            lower_pycli_if(test, *line, body, rel, stem, func_map, out);
+            emit_module_state_reads(test, rel, *line, stem, module_vars, seen_reads, out);
+            lower_pycli_if(
+                test,
+                *line,
+                body,
+                rel,
+                stem,
+                func_map,
+                module_vars,
+                seen_reads,
+                out,
+            );
         }
         PyStmt::For { body, .. } | PyStmt::Try { body, .. } => {
             for child in body {
-                lower_pycli_stmt(child, rel, stem, func_map, out);
+                lower_pycli_stmt(child, rel, stem, func_map, module_vars, seen_reads, out);
             }
         }
         PyStmt::Expr { text, line } => {
             let ev = format!("{rel}:{line}");
+
+            emit_module_state_effects(text, rel, *line, stem, module_vars, seen_reads, out);
 
             // 1. PocketBase REST API writes: `api.call("POST"|"PATCH"|"DELETE", "/api/collections/X/records", ...)`
             //    or `call(records, "POST"|"DELETE", ...)`
@@ -364,10 +443,15 @@ fn lower_pycli_stmt(
                 });
             }
         }
-        PyStmt::Return { .. } => {}
+        PyStmt::Return { expr, line } => {
+            if !expr.is_empty() {
+                emit_module_state_reads(expr, rel, *line, stem, module_vars, seen_reads, out);
+            }
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_pycli_if(
     test: &str,
     line: usize,
@@ -375,6 +459,8 @@ fn lower_pycli_if(
     rel: &str,
     stem: &str,
     func_map: &BTreeMap<String, &PyFunction>,
+    module_vars: &BTreeSet<String>,
+    seen_reads: &mut BTreeSet<String>,
     out: &mut Vec<IrStmt>,
 ) {
     let exits_early = body.iter().any(|s| match s {
@@ -396,7 +482,7 @@ fn lower_pycli_if(
         }
     }
     for child in body {
-        lower_pycli_stmt(child, rel, stem, func_map, out);
+        lower_pycli_stmt(child, rel, stem, func_map, module_vars, seen_reads, out);
     }
 }
 
@@ -499,4 +585,340 @@ fn extract_quoted(s: &str) -> Option<String> {
         }
     }
     None
+}
+
+// ---------------------------------------------------------------------------
+// Module-level shared-state tracking (`state:<stem>:<var>`)
+// ---------------------------------------------------------------------------
+
+fn collect_module_state_vars(src: &str) -> BTreeSet<String> {
+    let mut vars = BTreeSet::new();
+    for raw in src.lines() {
+        let trimmed_start = raw.trim_start();
+        if trimmed_start.is_empty() || trimmed_start.starts_with('#') {
+            continue;
+        }
+        // Any `global VAR1, VAR2` declaration inside a function body
+        if let Some(rest) = trimmed_start.strip_prefix("global ") {
+            let rest = rest.split('#').next().unwrap_or(rest);
+            for part in rest.split(',') {
+                let name = part.trim();
+                if is_valid_state_var_name(name) {
+                    vars.insert(name.to_string());
+                }
+            }
+            continue;
+        }
+        // Top-level (indent 0) variable assignment: `VAR = ...` or `VAR: Type = ...`
+        if raw.starts_with(' ') || raw.starts_with('\t') {
+            continue;
+        }
+        let line = raw.split('#').next().unwrap_or(raw).trim();
+        if line.starts_with("def ")
+            || line.starts_with("async def ")
+            || line.starts_with("class ")
+            || line.starts_with("import ")
+            || line.starts_with("from ")
+            || line.starts_with("if ")
+            || line.starts_with("for ")
+            || line.starts_with("while ")
+            || line.starts_with("try:")
+            || line.starts_with("with ")
+            || line.starts_with('@')
+            || line.starts_with("\"\"\"")
+            || line.starts_with("'''")
+        {
+            continue;
+        }
+        if let Some((lhs, rhs)) = split_single_assign(line) {
+            let name = lhs.split(':').next().unwrap_or(lhs).trim();
+            if is_valid_state_var_name(name) && !is_wiring_rhs(rhs.trim()) {
+                vars.insert(name.to_string());
+            }
+        }
+    }
+    vars
+}
+
+fn is_valid_state_var_name(name: &str) -> bool {
+    if name.is_empty() || name.starts_with("__") {
+        return false;
+    }
+    if matches!(
+        name,
+        "app" | "bp" | "routes" | "router" | "blueprint" | "api" | "web_app" | "server" | "logger" | "log"
+    ) {
+        return false;
+    }
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_wiring_rhs(rhs: &str) -> bool {
+    rhs.starts_with("Flask(")
+        || rhs.starts_with("Blueprint(")
+        || rhs.starts_with("logging.getLogger(")
+        || rhs.starts_with("web.Application(")
+        || rhs.starts_with("web.RouteTableDef(")
+        || rhs.starts_with("argparse.ArgumentParser(")
+        || rhs.starts_with("threading.Lock(")
+        || rhs.starts_with("threading.RLock(")
+        || rhs.starts_with("asyncio.Lock(")
+        || rhs.starts_with("re.compile(")
+        || rhs.starts_with("Path(")
+        || rhs.starts_with("os.environ")
+}
+
+fn split_single_assign(line: &str) -> Option<(&str, &str)> {
+    let bytes = line.as_bytes();
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(q) = quote {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == q {
+                quote = None;
+            }
+        } else {
+            match bytes[i] {
+                b'"' | b'\'' => quote = Some(bytes[i]),
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b'=' if depth == 0 => {
+                    let prev = if i > 0 { bytes[i - 1] } else { b' ' };
+                    let next = if i + 1 < bytes.len() { bytes[i + 1] } else { b' ' };
+                    if next == b'=' || prev == b'!' || prev == b'<' || prev == b'>' || prev == b'=' {
+                        i += 2;
+                        continue;
+                    }
+                    return Some((line[..i].trim(), line[i + 1..].trim()));
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_clear_rhs(rhs: &str) -> bool {
+    matches!(rhs.trim(), "False" | "None" | "0" | "\"\"" | "''")
+}
+
+fn emit_module_state_effects(
+    text: &str,
+    rel: &str,
+    line: usize,
+    stem: &str,
+    module_vars: &BTreeSet<String>,
+    seen_reads: &mut BTreeSet<String>,
+    out: &mut Vec<IrStmt>,
+) {
+    if module_vars.is_empty() {
+        return;
+    }
+    let trimmed = text.trim();
+    if trimmed.starts_with("global ") {
+        return;
+    }
+    let ev = format!("{rel}:{line}");
+    let mut mutated_vars = BTreeSet::new();
+
+    // 1. Direct assignment `VAR = ...`, augmented assignment `VAR += ...`, subscript `VAR[...] = ...`
+    if let Some((lhs, rhs)) = split_single_assign(trimmed) {
+        let lhs_clean = lhs
+            .trim_end_matches(['+', '-', '*', '/', '%', '|', '&', '^'])
+            .trim();
+        let is_aug = lhs_clean.len() < lhs.len();
+        let base_var = lhs_clean.split('[').next().unwrap_or(lhs_clean).trim();
+        if module_vars.contains(base_var) {
+            let is_subscript = lhs_clean.contains('[');
+            let op_detail = if !is_subscript && !is_aug && is_clear_rhs(rhs) {
+                "clear"
+            } else {
+                "write"
+            };
+            out.push(IrStmt::Emit(Effect {
+                op: EffectOp::StateChange,
+                target: format!("state:{stem}:{base_var}"),
+                reversible: Reversibility::Yes,
+                timing: Timing::immediate(),
+                evidence: vec![ev.clone()],
+                scope: Scope::Global,
+                detail: Some(format!("{op_detail} {base_var}")),
+                expires: None,
+            }));
+            mutated_vars.insert(base_var.to_string());
+        }
+        // Check reads in RHS (and subscript index if any)
+        emit_module_state_reads(rhs, rel, line, stem, module_vars, seen_reads, out);
+    }
+
+    // 2. Mutating method calls: `VAR.clear()`, `VAR.pop(...)`, `VAR.append(...)`, `VAR.add(...)`, `VAR.update(...)`
+    for var in module_vars {
+        for method in ["clear(", "pop("] {
+            let needle = format!("{var}.{method}");
+            if contains_dotted_call(trimmed, &needle) {
+                out.push(IrStmt::Emit(Effect {
+                    op: EffectOp::StateChange,
+                    target: format!("state:{stem}:{var}"),
+                    reversible: Reversibility::Yes,
+                    timing: Timing::immediate(),
+                    evidence: vec![ev.clone()],
+                    scope: Scope::Global,
+                    detail: Some(format!("clear {var}")),
+                    expires: None,
+                }));
+                mutated_vars.insert(var.clone());
+            }
+        }
+        for method in ["append(", "add(", "update(", "extend(", "insert(", "remove(", "discard(", "setdefault("] {
+            let needle = format!("{var}.{method}");
+            if contains_dotted_call(trimmed, &needle) {
+                out.push(IrStmt::Emit(Effect {
+                    op: EffectOp::StateChange,
+                    target: format!("state:{stem}:{var}"),
+                    reversible: Reversibility::Yes,
+                    timing: Timing::immediate(),
+                    evidence: vec![ev.clone()],
+                    scope: Scope::Global,
+                    detail: Some(format!("write {var}")),
+                    expires: None,
+                }));
+                mutated_vars.insert(var.clone());
+            }
+        }
+    }
+
+    // 3. Reads on non-assignment expressions
+    if split_single_assign(trimmed).is_none() {
+        for var in module_vars {
+            if mutated_vars.contains(var) {
+                continue;
+            }
+            let target = format!("state:{stem}:{var}");
+            if seen_reads.contains(&target) {
+                continue;
+            }
+            if contains_state_read_token(trimmed, var) {
+                seen_reads.insert(target.clone());
+                out.push(IrStmt::Emit(Effect {
+                    op: EffectOp::StateChange,
+                    target,
+                    reversible: Reversibility::Yes,
+                    timing: Timing::immediate(),
+                    evidence: vec![ev.clone()],
+                    scope: Scope::Global,
+                    detail: Some(format!("read {var}")),
+                    expires: None,
+                }));
+            }
+        }
+    }
+}
+
+fn emit_module_state_reads(
+    expr: &str,
+    rel: &str,
+    line: usize,
+    stem: &str,
+    module_vars: &BTreeSet<String>,
+    seen_reads: &mut BTreeSet<String>,
+    out: &mut Vec<IrStmt>,
+) {
+    if module_vars.is_empty() {
+        return;
+    }
+    let ev = format!("{rel}:{line}");
+    for var in module_vars {
+        let target = format!("state:{stem}:{var}");
+        if seen_reads.contains(&target) {
+            continue;
+        }
+        if contains_state_read_token(expr, var) {
+            seen_reads.insert(target.clone());
+            out.push(IrStmt::Emit(Effect {
+                op: EffectOp::StateChange,
+                target,
+                reversible: Reversibility::Yes,
+                timing: Timing::immediate(),
+                evidence: vec![ev.clone()],
+                scope: Scope::Global,
+                detail: Some(format!("read {var}")),
+                expires: None,
+            }));
+        }
+    }
+}
+
+fn contains_dotted_call(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let pos = start + rel;
+        let left_ok = pos == 0 || (!bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_' && bytes[pos - 1] != b'.');
+        if left_ok {
+            return true;
+        }
+        start = pos + needle.len();
+    }
+    false
+}
+
+fn contains_state_read_token(expr: &str, var: &str) -> bool {
+    let scrubbed = scrub_quoted_literals(expr);
+    let bytes = scrubbed.as_bytes();
+    let vlen = var.len();
+    let mut start = 0;
+    while let Some(rel) = scrubbed[start..].find(var) {
+        let pos = start + rel;
+        let left_ok = pos == 0
+            || (!bytes[pos - 1].is_ascii_alphanumeric()
+                && bytes[pos - 1] != b'_'
+                && bytes[pos - 1] != b'.');
+        let right_idx = pos + vlen;
+        let right_ok = right_idx == bytes.len()
+            || (!bytes[right_idx].is_ascii_alphanumeric() && bytes[right_idx] != b'_');
+        if left_ok && right_ok {
+            return true;
+        }
+        start = right_idx;
+    }
+    false
+}
+
+fn scrub_quoted_literals(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        if let Some(q) = quote {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == q {
+                quote = None;
+            }
+            out.push(' ');
+        } else if bytes[i] == b'"' || bytes[i] == b'\'' {
+            quote = Some(bytes[i]);
+            out.push(' ');
+        } else {
+            out.push(bytes[i] as char);
+        }
+        i += 1;
+    }
+    out
 }

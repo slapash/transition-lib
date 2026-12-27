@@ -11,6 +11,7 @@ pub mod graph;
 pub mod graphql;
 pub mod hash;
 pub mod ir;
+pub mod mcp;
 pub mod query;
 pub mod schema;
 pub mod serve;

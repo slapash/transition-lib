@@ -24,6 +24,7 @@ It extracts versioned, SHA-256-verified `*.transitions.json` manifests directly 
 - **Deterministic static auditor (`trans-state audit`):** 14 rules (`TLIB001`–`TLIB008`, `TS101`–`TS104`, `TS201`–`TS202`) flagging unguarded irreversible mutations, delete-before-rename, non-transactional writes, IPC mode mismatches, spaghetti state hubs, asymmetric flags, blind overwrites, mutate-before-guard bugs, unsettled timeout `.kill()` deadlocks, and optimistic UI invokes without `try/catch` — in **text**, **JSON**, or **SARIF 2.1.0**.
 - **Visual Spaghetti X-Ray (`trans-state graph`):** Exports the bipartite `Action ↔ State` graph to color-coded **Mermaid**, **Graphviz DOT**, or **JSON** with a deterministic **Spaghetti Score (0–100)** and refactoring suggestions.
 - **Explicit uncertainty (never silently drops):** Unresolved guards, effects, and dynamic surfaces are emitted explicitly as `UNKNOWN_CONDITION`, `UNKNOWN_EFFECT`, and `not_mapped`.
+- **Native stdio MCP server (`trans-state mcp`):** Drop-in Model Context Protocol JSON-RPC 2.0 server exposing `trans_state_audit`, `trans_state_graph`, `trans_state_before_command`, and `trans_state_frontends` for AI coding agents.
 - **Queryable over CLI, HTTP/JSON, and GraphQL subset:** Query `before(action, given)`, `before-cmd`, `resolve`, `diff`, and `verify-hashes`.
 
 ---
@@ -98,7 +99,15 @@ cargo run -- serve --dir manifests --bind 127.0.0.1:8787
 
 Endpoints exposed by `trans-state serve`: `GET /health`, `GET /v1/apps`, `POST /v1/resolve`, `POST /v1/before`, `POST /v1/before-command`, `POST /graphql`, `GET /graphql/sdl`.
 
-### 5. Verify Provenance Hashes & Diff Releases
+### 5. Run as an MCP Server for AI Agents (`trans-state mcp`)
+
+```bash
+cargo run -- mcp
+```
+
+Exposes `trans_state_audit`, `trans_state_graph`, `trans_state_before_command`, and `trans_state_frontends` over stdio JSON-RPC 2.0.
+
+### 6. Verify Provenance Hashes & Diff Releases
 
 ```bash
 cargo run -- verify-hashes --repo /path/to/repo --manifest manifests/my-app.transitions.json

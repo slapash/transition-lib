@@ -49,7 +49,7 @@ impl LanguageFrontend for PythonWebFrontend {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "pyweb".into());
 
-        let mut parsed_files: Vec<(String, Vec<WebPyFunc>, Vec<DynamicReg>)> = Vec::new();
+        let mut parsed_files: Vec<(String, String, BTreeSet<String>, Vec<WebPyFunc>, Vec<DynamicReg>)> = Vec::new();
         for path in &files {
             let rel = path
                 .strip_prefix(repo_root)
@@ -58,16 +58,21 @@ impl LanguageFrontend for PythonWebFrontend {
                 .replace('\\', "/");
             let src = fs::read_to_string(path)
                 .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().replace('-', "_"))
+                .unwrap_or_else(|| "module".into());
+            let module_vars = collect_module_state_vars(&src);
             let funcs = parse_nested_python_functions(&src);
             let dyn_regs = find_dynamic_route_registrations(&src, &rel);
-            parsed_files.push((rel, funcs, dyn_regs));
+            parsed_files.push((rel, stem, module_vars, funcs, dyn_regs));
         }
 
         let primary_source = parsed_files
             .iter()
-            .find(|(_, funcs, _)| funcs.iter().any(has_route_decorator))
-            .map(|(rel, _, _)| rel.clone())
-            .or_else(|| parsed_files.first().map(|(rel, _, _)| rel.clone()))
+            .find(|(_, _, _, funcs, _)| funcs.iter().any(has_route_decorator))
+            .map(|(rel, _, _, _, _)| rel.clone())
+            .or_else(|| parsed_files.first().map(|(rel, _, _, _, _)| rel.clone()))
             .unwrap_or_else(|| "app.py".into());
 
         let mut ir = IrProgram {
@@ -82,11 +87,13 @@ impl LanguageFrontend for PythonWebFrontend {
         // `atomic_write`, `render_bundle`, `generate_all` resolve cleanly.
         let mut global_helpers: BTreeMap<String, String> = BTreeMap::new();
         let mut file_helpers: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        let mut file_state_meta: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
         let mut all_func_defs: Vec<(String, String, WebPyFunc)> = Vec::new();
 
-        for (rel, funcs, _) in &parsed_files {
+        for (rel, stem, module_vars, funcs, _) in &parsed_files {
             let file_slug = slugify_ident(rel);
             let f_map = file_helpers.entry(rel.clone()).or_default();
+            file_state_meta.insert(rel.clone(), (stem.clone(), module_vars.clone()));
             for func in funcs {
                 let fn_key = make_fn_key(&file_slug, func);
                 f_map.insert(func.name.clone(), fn_key.clone());
@@ -106,10 +113,18 @@ impl LanguageFrontend for PythonWebFrontend {
         }
 
         let empty_map = BTreeMap::new();
+        let empty_set = BTreeSet::new();
         for (rel, fn_key, func) in &all_func_defs {
             let local_map = file_helpers.get(rel).unwrap_or(&empty_map);
+            let (stem, module_vars) = file_state_meta
+                .get(rel)
+                .map(|(s, v)| (s.as_str(), v))
+                .unwrap_or(("module", &empty_set));
             let ctx = LowerCtx {
                 rel,
+                stem,
+                module_vars,
+                file_state_meta: &file_state_meta,
                 local_helpers: local_map,
                 global_helpers: &global_helpers,
                 func_by_key: &func_by_key,
@@ -118,12 +133,13 @@ impl LanguageFrontend for PythonWebFrontend {
             };
             let mut inline_stack = BTreeSet::new();
             inline_stack.insert(fn_key.clone());
-            let stmts = lower_func_body(&func.body, &ctx, 0, &mut inline_stack);
+            let mut seen_reads = BTreeSet::new();
+            let stmts = lower_func_body(&func.body, &ctx, 0, &mut inline_stack, &mut seen_reads);
             ir.functions.insert(fn_key.clone(), stmts);
         }
 
-        // Third pass: register route entries and unmapped decorators / dynamic registrations.
-        for (rel, funcs, dyn_regs) in &parsed_files {
+        // Third pass: register route entries, lifecycle hooks, and unmapped decorators / dynamic registrations.
+        for (rel, _, _, funcs, dyn_regs) in &parsed_files {
             let framework_ctx = detect_framework_context(funcs, &app_slug);
             let local_map = file_helpers.get(rel).unwrap_or(&empty_map);
 
@@ -167,6 +183,29 @@ impl LanguageFrontend for PythonWebFrontend {
                                 },
                             );
                         }
+                    } else if let Some(hook_kind) = parse_flask_lifecycle_hook(dec) {
+                        let fn_key = local_map
+                            .get(&func.name)
+                            .cloned()
+                            .unwrap_or_else(|| make_fn_key(&slugify_ident(rel), func));
+                        let base_action = format!("hook.{hook_kind}.{}", func.name);
+                        let action = unique_action_key(&ir.entries, &base_action);
+                        ir.entries.insert(
+                            action.clone(),
+                            IrEntry {
+                                action,
+                                handler_name: fn_key,
+                                triggers: vec![Trigger {
+                                    surface: Surface::Hook,
+                                    selector: dec.trim().to_string(),
+                                    event: hook_kind.into(),
+                                    evidence: vec![format!("{rel}:{}", func.line)],
+                                    role: Some("lifecycle_hook".into()),
+                                    label: func.docstring.clone(),
+                                    context: Some(framework_ctx.clone()),
+                                }],
+                            },
+                        );
                     } else if is_unrecognized_web_decorator(dec) {
                         ir.not_mapped.push(NotMappedSurface {
                             surface: Surface::Http,
@@ -859,6 +898,26 @@ fn parse_route_decorator(dec: &str) -> Option<Vec<(String, String)>> {
     }
 }
 
+fn parse_flask_lifecycle_hook(dec: &str) -> Option<&'static str> {
+    let after_at = dec.trim().strip_prefix('@')?;
+    let head = after_at.split('(').next()?.trim();
+    let (obj, method) = head.rsplit_once('.')?;
+    let obj_last = obj.rsplit('.').next().unwrap_or(obj);
+    let is_web_obj = matches!(
+        obj_last,
+        "app" | "bp" | "blueprint" | "api" | "web_app" | "server"
+    ) || obj.ends_with("_bp");
+    if !is_web_obj {
+        return None;
+    }
+    match method.trim() {
+        "before_request" => Some("before_request"),
+        "after_request" => Some("after_request"),
+        "errorhandler" => Some("errorhandler"),
+        _ => None,
+    }
+}
+
 fn is_unrecognized_web_decorator(dec: &str) -> bool {
     let after_at = match dec.trim().strip_prefix('@') {
         Some(s) => s,
@@ -936,6 +995,9 @@ fn find_dynamic_route_registrations(src: &str, rel: &str) -> Vec<DynamicReg> {
 
 struct LowerCtx<'a> {
     rel: &'a str,
+    stem: &'a str,
+    module_vars: &'a BTreeSet<String>,
+    file_state_meta: &'a BTreeMap<String, (String, BTreeSet<String>)>,
     local_helpers: &'a BTreeMap<String, String>,
     global_helpers: &'a BTreeMap<String, String>,
     func_by_key: &'a BTreeMap<String, (&'a str, &'a WebPyFunc)>,
@@ -951,11 +1013,12 @@ fn lower_func_body(
     ctx: &LowerCtx<'_>,
     optional_splits: usize,
     inline_stack: &mut BTreeSet<String>,
+    seen_reads: &mut BTreeSet<String>,
 ) -> Vec<IrStmt> {
     let mut out = Vec::new();
     let mut splits_used = optional_splits;
     for stmt in stmts {
-        lower_stmt(stmt, ctx, &mut out, &mut splits_used, inline_stack);
+        lower_stmt(stmt, ctx, &mut out, &mut splits_used, inline_stack, seen_reads);
     }
     out
 }
@@ -966,6 +1029,7 @@ fn lower_stmt(
     out: &mut Vec<IrStmt>,
     splits_used: &mut usize,
     inline_stack: &mut BTreeSet<String>,
+    seen_reads: &mut BTreeSet<String>,
 ) {
     match stmt {
         WebPyStmt::If {
@@ -975,6 +1039,7 @@ fn lower_stmt(
             elifs,
             else_body,
         } => {
+            emit_module_state_reads(test, *line, ctx, seen_reads, out);
             lower_if(
                 test,
                 *line,
@@ -985,17 +1050,18 @@ fn lower_stmt(
                 out,
                 splits_used,
                 inline_stack,
+                seen_reads,
             );
         }
         WebPyStmt::For { body } | WebPyStmt::While { body } => {
             for child in body {
-                lower_stmt(child, ctx, out, splits_used, inline_stack);
+                lower_stmt(child, ctx, out, splits_used, inline_stack, seen_reads);
             }
         }
         WebPyStmt::With { header, line, body } => {
-            lower_expr(header, *line, ctx, out, splits_used, inline_stack);
+            lower_expr(header, *line, ctx, out, splits_used, inline_stack, seen_reads);
             for child in body {
-                lower_stmt(child, ctx, out, splits_used, inline_stack);
+                lower_stmt(child, ctx, out, splits_used, inline_stack, seen_reads);
             }
         }
         WebPyStmt::Try {
@@ -1041,22 +1107,23 @@ fn lower_stmt(
                 }
             }
             for child in body {
-                lower_stmt(child, ctx, out, splits_used, inline_stack);
+                lower_stmt(child, ctx, out, splits_used, inline_stack, seen_reads);
             }
             if !handled_json_guard {
                 for (_, _, ex_body) in excepts {
                     if has_observable_behavior(ex_body, ctx) {
                         for child in ex_body {
-                            lower_stmt(child, ctx, out, splits_used, inline_stack);
+                            lower_stmt(child, ctx, out, splits_used, inline_stack, seen_reads);
                         }
                     }
                 }
             }
             for child in finally_body {
-                lower_stmt(child, ctx, out, splits_used, inline_stack);
+                lower_stmt(child, ctx, out, splits_used, inline_stack, seen_reads);
             }
         }
         WebPyStmt::Return { expr, line } => {
+            emit_module_state_reads(expr, *line, ctx, seen_reads, out);
             if let Some(status) = extract_error_status(expr) {
                 out.push(IrStmt::Emit(Effect {
                     op: EffectOp::Rejected,
@@ -1070,11 +1137,11 @@ fn lower_stmt(
                 }));
             } else {
                 // Handle `return helper(...)` (e.g. `return image_upload(post, image_save_function)`)
-                lower_expr(expr, *line, ctx, out, splits_used, inline_stack);
+                lower_expr(expr, *line, ctx, out, splits_used, inline_stack, seen_reads);
             }
         }
         WebPyStmt::Expr { text, line } => {
-            lower_expr(text, *line, ctx, out, splits_used, inline_stack);
+            lower_expr(text, *line, ctx, out, splits_used, inline_stack, seen_reads);
         }
     }
 }
@@ -1090,6 +1157,7 @@ fn lower_if(
     out: &mut Vec<IrStmt>,
     splits_used: &mut usize,
     inline_stack: &mut BTreeSet<String>,
+    seen_reads: &mut BTreeSet<String>,
 ) {
     // 0. If the `if` condition itself invokes an observable helper (e.g. `if _cancel_job_by_id(jid):`),
     //    make sure its side effects are lowered before inspecting the body!
@@ -1100,7 +1168,7 @@ fn lower_if(
                 .is_some_and(|(_, f)| has_observable_behavior(&f.body, ctx))
         })
     }) {
-        lower_expr(test, line, ctx, out, splits_used, inline_stack);
+        lower_expr(test, line, ctx, out, splits_used, inline_stack, seen_reads);
     }
 
     // 1. Direct early-exit guard: `if <cond>: return <4xx/5xx>` or `abort(4xx)`
@@ -1111,7 +1179,7 @@ fn lower_if(
             // Emit any pre-return side effects (rare)
             for s in body {
                 if !matches!(s, WebPyStmt::Return { .. }) {
-                    lower_stmt(s, ctx, &mut before, splits_used, inline_stack);
+                    lower_stmt(s, ctx, &mut before, splits_used, inline_stack, seen_reads);
                 }
             }
             before.push(IrStmt::Emit(Effect {
@@ -1140,7 +1208,7 @@ fn lower_if(
             let mut inner = Vec::new();
             let mut inner_splits = *splits_used;
             for child in body {
-                lower_stmt(child, ctx, &mut inner, &mut inner_splits, inline_stack);
+                lower_stmt(child, ctx, &mut inner, &mut inner_splits, inline_stack, seen_reads);
             }
             out.push(IrStmt::GuardReturn {
                 true_guard: true_g,
@@ -1176,7 +1244,7 @@ fn lower_if(
             branch_id: None,
         });
         for child in body {
-            lower_stmt(child, ctx, out, splits_used, inline_stack);
+            lower_stmt(child, ctx, out, splits_used, inline_stack, seen_reads);
         }
         return;
     }
@@ -1195,8 +1263,9 @@ fn lower_if(
         let (then_g, else_g) = normalize_web_guard(test, ctx.rel, line, ctx.in_queue_domain);
         if then_obs && (else_obs || elif_obs) {
             *splits_used += 1;
-            let then_stmts = lower_func_body(body, ctx, *splits_used, inline_stack);
-            let else_stmts = lower_elif_chain(elifs, else_body, ctx, *splits_used, inline_stack);
+            let then_stmts = lower_func_body(body, ctx, *splits_used, inline_stack, seen_reads);
+            let else_stmts =
+                lower_elif_chain(elifs, else_body, ctx, *splits_used, inline_stack, seen_reads);
             out.push(IrStmt::BranchSplit {
                 then_guard: then_g,
                 else_guard: else_g,
@@ -1207,7 +1276,7 @@ fn lower_if(
         }
         if then_obs && !else_obs && !elif_obs {
             *splits_used += 1;
-            let then_stmts = lower_func_body(body, ctx, *splits_used, inline_stack);
+            let then_stmts = lower_func_body(body, ctx, *splits_used, inline_stack, seen_reads);
             out.push(IrStmt::BranchSplit {
                 then_guard: then_g,
                 else_guard: else_g,
@@ -1221,19 +1290,19 @@ fn lower_if(
     // Fallback when split budget is reached: linearize observable branches without blowing up paths.
     if then_obs {
         for child in body {
-            lower_stmt(child, ctx, out, splits_used, inline_stack);
+            lower_stmt(child, ctx, out, splits_used, inline_stack, seen_reads);
         }
     }
     for (_, _, eb) in elifs {
         if has_observable_behavior(eb, ctx) {
             for child in eb {
-                lower_stmt(child, ctx, out, splits_used, inline_stack);
+                lower_stmt(child, ctx, out, splits_used, inline_stack, seen_reads);
             }
         }
     }
     if else_obs {
         for child in else_body {
-            lower_stmt(child, ctx, out, splits_used, inline_stack);
+            lower_stmt(child, ctx, out, splits_used, inline_stack, seen_reads);
         }
     }
 }
@@ -1244,14 +1313,26 @@ fn lower_elif_chain(
     ctx: &LowerCtx<'_>,
     splits_used: usize,
     inline_stack: &mut BTreeSet<String>,
+    seen_reads: &mut BTreeSet<String>,
 ) -> Vec<IrStmt> {
     if let Some(((test, line, body), rest)) = elifs.split_first() {
         let mut out = Vec::new();
         let mut su = splits_used;
-        lower_if(test, *line, body, rest, else_body, ctx, &mut out, &mut su, inline_stack);
+        lower_if(
+            test,
+            *line,
+            body,
+            rest,
+            else_body,
+            ctx,
+            &mut out,
+            &mut su,
+            inline_stack,
+            seen_reads,
+        );
         out
     } else {
-        lower_func_body(else_body, ctx, splits_used, inline_stack)
+        lower_func_body(else_body, ctx, splits_used, inline_stack, seen_reads)
     }
 }
 
@@ -1324,6 +1405,9 @@ fn expr_is_observable(text: &str, ctx: &LowerCtx<'_>) -> bool {
     if text.contains("atomic_write(") || text.contains("generate_all(") {
         return true;
     }
+    if expr_mutates_module_state(text, ctx) {
+        return true;
+    }
     find_local_helper_call(text, ctx).is_some()
 }
 
@@ -1380,8 +1464,11 @@ fn lower_expr(
     out: &mut Vec<IrStmt>,
     splits_used: &mut usize,
     inline_stack: &mut BTreeSet<String>,
+    seen_reads: &mut BTreeSet<String>,
 ) {
     let ev = format!("{}:{line}", ctx.rel);
+
+    emit_module_state_effects(text, line, ctx, seen_reads, out);
 
     // 0. Flask abort(status)
     if let Some(pos) = text.find("abort(")
@@ -1718,16 +1805,29 @@ fn lower_expr(
                 } else {
                     ctx.global_helpers
                 };
+                let (target_stem, target_vars) = ctx
+                    .file_state_meta
+                    .get(*target_rel)
+                    .map(|(s, v)| (s.as_str(), v))
+                    .unwrap_or((ctx.stem, ctx.module_vars));
                 let callee_ctx = LowerCtx {
                     rel: target_rel,
+                    stem: target_stem,
+                    module_vars: target_vars,
+                    file_state_meta: ctx.file_state_meta,
                     local_helpers: target_local,
                     global_helpers: ctx.global_helpers,
                     func_by_key: ctx.func_by_key,
                     in_queue_domain: ctx.in_queue_domain,
                     current_params: &target_fn.params,
                 };
-                let inlined =
-                    lower_func_body(&target_fn.body, &callee_ctx, *splits_used, inline_stack);
+                let inlined = lower_func_body(
+                    &target_fn.body,
+                    &callee_ctx,
+                    *splits_used,
+                    inline_stack,
+                    seen_reads,
+                );
                 inline_stack.remove(&callee);
                 out.extend(inlined);
             } else {
@@ -2289,4 +2389,390 @@ fn compact_snippet(s: &str, max_len: usize) -> String {
         }
         format!("{}...", &trimmed[..end])
     }
+}
+
+// ---------------------------------------------------------------------------
+// Module-level shared-state tracking (`state:<stem>:<var>`)
+// ---------------------------------------------------------------------------
+
+fn collect_module_state_vars(src: &str) -> BTreeSet<String> {
+    let mut vars = BTreeSet::new();
+    for raw in src.lines() {
+        let trimmed_start = raw.trim_start();
+        if trimmed_start.is_empty() || trimmed_start.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed_start.strip_prefix("global ") {
+            let rest = rest.split('#').next().unwrap_or(rest);
+            for part in rest.split(',') {
+                let name = part.trim();
+                if is_valid_state_var_name(name) {
+                    vars.insert(name.to_string());
+                }
+            }
+            continue;
+        }
+        if raw.starts_with(' ') || raw.starts_with('\t') {
+            continue;
+        }
+        let line = raw.split('#').next().unwrap_or(raw).trim();
+        if line.starts_with("def ")
+            || line.starts_with("async def ")
+            || line.starts_with("class ")
+            || line.starts_with("import ")
+            || line.starts_with("from ")
+            || line.starts_with("if ")
+            || line.starts_with("for ")
+            || line.starts_with("while ")
+            || line.starts_with("try:")
+            || line.starts_with("with ")
+            || line.starts_with('@')
+            || line.starts_with("\"\"\"")
+            || line.starts_with("'''")
+        {
+            continue;
+        }
+        if let Some((lhs, rhs)) = split_single_assign(line) {
+            let name = lhs.split(':').next().unwrap_or(lhs).trim();
+            if is_valid_state_var_name(name) && !is_wiring_rhs(rhs.trim()) {
+                vars.insert(name.to_string());
+            }
+        }
+    }
+    vars
+}
+
+fn is_valid_state_var_name(name: &str) -> bool {
+    if name.is_empty() || name.starts_with("__") {
+        return false;
+    }
+    if matches!(
+        name,
+        "app" | "bp" | "routes" | "router" | "blueprint" | "api" | "web_app" | "server" | "logger" | "log"
+    ) {
+        return false;
+    }
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_wiring_rhs(rhs: &str) -> bool {
+    rhs.starts_with("Flask(")
+        || rhs.starts_with("Blueprint(")
+        || rhs.starts_with("logging.getLogger(")
+        || rhs.starts_with("web.Application(")
+        || rhs.starts_with("web.RouteTableDef(")
+        || rhs.starts_with("argparse.ArgumentParser(")
+        || rhs.starts_with("threading.Lock(")
+        || rhs.starts_with("threading.RLock(")
+        || rhs.starts_with("asyncio.Lock(")
+        || rhs.starts_with("re.compile(")
+        || rhs.starts_with("Path(")
+        || rhs.starts_with("os.environ")
+}
+
+fn split_single_assign(line: &str) -> Option<(&str, &str)> {
+    let bytes = line.as_bytes();
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(q) = quote {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == q {
+                quote = None;
+            }
+        } else {
+            match bytes[i] {
+                b'"' | b'\'' => quote = Some(bytes[i]),
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b'=' if depth == 0 => {
+                    let prev = if i > 0 { bytes[i - 1] } else { b' ' };
+                    let next = if i + 1 < bytes.len() { bytes[i + 1] } else { b' ' };
+                    if next == b'=' || prev == b'!' || prev == b'<' || prev == b'>' || prev == b'=' {
+                        i += 2;
+                        continue;
+                    }
+                    return Some((line[..i].trim(), line[i + 1..].trim()));
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_clear_rhs(rhs: &str) -> bool {
+    matches!(rhs.trim(), "False" | "None" | "0" | "\"\"" | "''")
+}
+
+fn expr_mutates_module_state(text: &str, ctx: &LowerCtx<'_>) -> bool {
+    if ctx.module_vars.is_empty() {
+        return false;
+    }
+    let trimmed = text.trim();
+    if trimmed.starts_with("global ") {
+        return false;
+    }
+    if let Some((lhs, _)) = split_single_assign(trimmed) {
+        let lhs_clean = lhs
+            .trim_end_matches(['+', '-', '*', '/', '%', '|', '&', '^'])
+            .trim();
+        let base_var = lhs_clean.split('[').next().unwrap_or(lhs_clean).trim();
+        if ctx.module_vars.contains(base_var) && !ctx.current_params.contains(base_var) {
+            return true;
+        }
+    }
+    for var in ctx.module_vars {
+        if ctx.current_params.contains(var) {
+            continue;
+        }
+        for method in [
+            "clear(",
+            "pop(",
+            "append(",
+            "add(",
+            "update(",
+            "extend(",
+            "insert(",
+            "remove(",
+            "discard(",
+            "setdefault(",
+        ] {
+            let needle = format!("{var}.{method}");
+            if contains_dotted_call(trimmed, &needle) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn emit_module_state_effects(
+    text: &str,
+    line: usize,
+    ctx: &LowerCtx<'_>,
+    seen_reads: &mut BTreeSet<String>,
+    out: &mut Vec<IrStmt>,
+) {
+    if ctx.module_vars.is_empty() {
+        return;
+    }
+    let trimmed = text.trim();
+    if trimmed.starts_with("global ") {
+        return;
+    }
+    let ev = format!("{}:{line}", ctx.rel);
+    let mut mutated_vars = BTreeSet::new();
+
+    if let Some((lhs, rhs)) = split_single_assign(trimmed) {
+        let lhs_clean = lhs
+            .trim_end_matches(['+', '-', '*', '/', '%', '|', '&', '^'])
+            .trim();
+        let is_aug = lhs_clean.len() < lhs.len();
+        let base_var = lhs_clean.split('[').next().unwrap_or(lhs_clean).trim();
+        if ctx.module_vars.contains(base_var) && !ctx.current_params.contains(base_var) {
+            let is_subscript = lhs_clean.contains('[');
+            let op_detail = if !is_subscript && !is_aug && is_clear_rhs(rhs) {
+                "clear"
+            } else {
+                "write"
+            };
+            out.push(IrStmt::Emit(Effect {
+                op: EffectOp::StateChange,
+                target: format!("state:{}:{base_var}", ctx.stem),
+                reversible: Reversibility::Yes,
+                timing: Timing::immediate(),
+                evidence: vec![ev.clone()],
+                scope: Scope::Global,
+                detail: Some(format!("{op_detail} {base_var}")),
+                expires: None,
+            }));
+            mutated_vars.insert(base_var.to_string());
+        }
+        emit_module_state_reads(rhs, line, ctx, seen_reads, out);
+    }
+
+    for var in ctx.module_vars {
+        if ctx.current_params.contains(var) {
+            continue;
+        }
+        for method in ["clear(", "pop("] {
+            let needle = format!("{var}.{method}");
+            if contains_dotted_call(trimmed, &needle) {
+                out.push(IrStmt::Emit(Effect {
+                    op: EffectOp::StateChange,
+                    target: format!("state:{}:{var}", ctx.stem),
+                    reversible: Reversibility::Yes,
+                    timing: Timing::immediate(),
+                    evidence: vec![ev.clone()],
+                    scope: Scope::Global,
+                    detail: Some(format!("clear {var}")),
+                    expires: None,
+                }));
+                mutated_vars.insert(var.clone());
+            }
+        }
+        for method in [
+            "append(",
+            "add(",
+            "update(",
+            "extend(",
+            "insert(",
+            "remove(",
+            "discard(",
+            "setdefault(",
+        ] {
+            let needle = format!("{var}.{method}");
+            if contains_dotted_call(trimmed, &needle) {
+                out.push(IrStmt::Emit(Effect {
+                    op: EffectOp::StateChange,
+                    target: format!("state:{}:{var}", ctx.stem),
+                    reversible: Reversibility::Yes,
+                    timing: Timing::immediate(),
+                    evidence: vec![ev.clone()],
+                    scope: Scope::Global,
+                    detail: Some(format!("write {var}")),
+                    expires: None,
+                }));
+                mutated_vars.insert(var.clone());
+            }
+        }
+    }
+
+    if split_single_assign(trimmed).is_none() {
+        for var in ctx.module_vars {
+            if ctx.current_params.contains(var) || mutated_vars.contains(var) {
+                continue;
+            }
+            let target = format!("state:{}:{var}", ctx.stem);
+            if seen_reads.contains(&target) {
+                continue;
+            }
+            if contains_state_read_token(trimmed, var) {
+                seen_reads.insert(target.clone());
+                out.push(IrStmt::Emit(Effect {
+                    op: EffectOp::StateChange,
+                    target,
+                    reversible: Reversibility::Yes,
+                    timing: Timing::immediate(),
+                    evidence: vec![ev.clone()],
+                    scope: Scope::Global,
+                    detail: Some(format!("read {var}")),
+                    expires: None,
+                }));
+            }
+        }
+    }
+}
+
+fn emit_module_state_reads(
+    expr: &str,
+    line: usize,
+    ctx: &LowerCtx<'_>,
+    seen_reads: &mut BTreeSet<String>,
+    out: &mut Vec<IrStmt>,
+) {
+    if ctx.module_vars.is_empty() {
+        return;
+    }
+    let ev = format!("{}:{line}", ctx.rel);
+    for var in ctx.module_vars {
+        if ctx.current_params.contains(var) {
+            continue;
+        }
+        let target = format!("state:{}:{var}", ctx.stem);
+        if seen_reads.contains(&target) {
+            continue;
+        }
+        if contains_state_read_token(expr, var) {
+            seen_reads.insert(target.clone());
+            out.push(IrStmt::Emit(Effect {
+                op: EffectOp::StateChange,
+                target,
+                reversible: Reversibility::Yes,
+                timing: Timing::immediate(),
+                evidence: vec![ev.clone()],
+                scope: Scope::Global,
+                detail: Some(format!("read {var}")),
+                expires: None,
+            }));
+        }
+    }
+}
+
+fn contains_dotted_call(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let pos = start + rel;
+        let left_ok = pos == 0
+            || (!bytes[pos - 1].is_ascii_alphanumeric()
+                && bytes[pos - 1] != b'_'
+                && bytes[pos - 1] != b'.');
+        if left_ok {
+            return true;
+        }
+        start = pos + needle.len();
+    }
+    false
+}
+
+fn contains_state_read_token(expr: &str, var: &str) -> bool {
+    let scrubbed = scrub_quoted_literals(expr);
+    let bytes = scrubbed.as_bytes();
+    let vlen = var.len();
+    let mut start = 0;
+    while let Some(rel) = scrubbed[start..].find(var) {
+        let pos = start + rel;
+        let left_ok = pos == 0
+            || (!bytes[pos - 1].is_ascii_alphanumeric()
+                && bytes[pos - 1] != b'_'
+                && bytes[pos - 1] != b'.');
+        let right_idx = pos + vlen;
+        let right_ok = right_idx == bytes.len()
+            || (!bytes[right_idx].is_ascii_alphanumeric() && bytes[right_idx] != b'_');
+        if left_ok && right_ok {
+            return true;
+        }
+        start = right_idx;
+    }
+    false
+}
+
+fn scrub_quoted_literals(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        if let Some(q) = quote {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == q {
+                quote = None;
+            }
+            out.push(' ');
+        } else if bytes[i] == b'"' || bytes[i] == b'\'' {
+            quote = Some(bytes[i]);
+            out.push(' ');
+        } else {
+            out.push(bytes[i] as char);
+        }
+        i += 1;
+    }
+    out
 }

@@ -8,12 +8,15 @@
 //! - `pb_hooks/*.js` (every `onRecord*` hook + `routerAdd` HTTP route)
 //! Anything that cannot be statically lowered is recorded explicitly in `ir.not_mapped`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Argument, CallExpression, Expression, FunctionBody, Program, Statement};
+use oxc_ast::ast::{
+    Argument, AssignmentOperator, BindingPattern, CallExpression, ChainElement, Declaration,
+    Expression, FunctionBody, ObjectPropertyKind, Program, Statement, UnaryOperator,
+};
 use oxc_span::GetSpan;
 use serde_json::json;
 
@@ -73,10 +76,23 @@ impl LanguageFrontend for JsOxcFrontend {
     }
 
     fn supports(&self, repo_root: &Path) -> bool {
-        repo_root.join("pb_public/app.js").is_file()
+        if repo_root.join("pb_public/app.js").is_file() {
+            return true;
+        }
+        if repo_root.join("index.html").is_file()
+            && !is_next_electron_or_tauri_app(repo_root)
+            && !collect_vanilla_js_files(repo_root).is_empty()
+        {
+            return true;
+        }
+        false
     }
 
     fn lower(&self, repo_root: &Path) -> Result<IrProgram, String> {
+        if !repo_root.join("pb_public/app.js").is_file() {
+            return lower_vanilla_js_repo(repo_root);
+        }
+
         let dom = parse_html_file(repo_root, "pb_public/index.html")?;
         let pb_schema = load_pocketbase_schema(repo_root)?;
 
@@ -111,6 +127,8 @@ impl LanguageFrontend for JsOxcFrontend {
 
         let discovered = discover_all_event_bindings(&app_prog, &app_lines);
         let funcs = index_functions(&app_prog);
+        let async_funcs = index_async_functions(&app_prog);
+        let module_state = collect_module_state_vars(&app_prog);
         let channels = find_broadcast_channels(&app_prog);
         let realtime_subs = find_realtime_subscriptions(&app_prog, &funcs, &app_lines);
         let snapshot_pattern = resolve_snapshot_key_pattern(&funcs);
@@ -123,6 +141,8 @@ impl LanguageFrontend for JsOxcFrontend {
             realtime_subs: &realtime_subs,
             sw_rules: &sw_rules,
             snapshot_pattern: &snapshot_pattern,
+            module_state: &module_state,
+            async_funcs: &async_funcs,
         };
 
         let mut ir = IrProgram {
@@ -134,7 +154,24 @@ impl LanguageFrontend for JsOxcFrontend {
 
         // 1. Lower all top-level JS functions into IR
         for (fname, body) in &funcs {
-            let lowered = lower_block(&lctx, &body.statements);
+            let mut lowered = lower_block(&lctx, &body.statements);
+            append_module_state_effects(
+                &lctx.lines.rel_path,
+                &lctx.module_state,
+                &body.statements,
+                lctx.lines,
+                &mut lowered,
+            );
+            if lctx.async_funcs.contains(fname) {
+                append_optimistic_fetch_no_catch(
+                    &lctx.lines.rel_path,
+                    fname,
+                    &body.statements,
+                    &lctx.module_state,
+                    lctx.lines,
+                    &mut lowered,
+                );
+            }
             ir.functions.insert(fname.clone(), lowered);
         }
 
@@ -262,10 +299,27 @@ fn classify_binding(
         BoundHandler::InlineArrow(body) => {
             let body_src = ctx.lines.snippet(body.span);
             let mut stmts = lower_block(ctx, &body.statements);
+            append_module_state_effects(
+                &ctx.lines.rel_path,
+                ctx.module_state,
+                &body.statements,
+                ctx.lines,
+                &mut stmts,
+            );
+            let (action, hname) = infer_inline_action_id(binding, body_src);
+            if binding_has_async_inline(binding, ctx.lines) {
+                append_optimistic_fetch_no_catch(
+                    &ctx.lines.rel_path,
+                    &hname,
+                    &body.statements,
+                    ctx.module_state,
+                    ctx.lines,
+                    &mut stmts,
+                );
+            }
             if stmts.is_empty() {
                 stmts = synthesize_ui_state_effect(binding, body_src);
             }
-            let (action, hname) = infer_inline_action_id(binding, body_src);
             (action, hname, Some(stmts))
         }
     }
@@ -747,6 +801,8 @@ struct LowerCtx<'a> {
     realtime_subs: &'a BTreeMap<String, RealtimeSubscription>,
     sw_rules: &'a BTreeMap<String, SwMessageRule>,
     snapshot_pattern: &'a str,
+    module_state: &'a BTreeSet<String>,
+    async_funcs: &'a BTreeSet<String>,
 }
 
 fn lower_block(ctx: &LowerCtx<'_>, stmts: &[Statement<'_>]) -> Vec<IrStmt> {
@@ -1523,4 +1579,1003 @@ fn find_clipboard_write<'a>(stmts: &'a [Statement<'a>]) -> Option<(usize, &'a Ca
         }
     }
     None
+}
+
+// ============================================================================
+// Upgrade 1: Vanilla ES-module browser app support (`index.html` + `src/**/*.js`)
+// ============================================================================
+
+const SKIP_JS_DIRS: &[&str] = &[
+    "node_modules",
+    "dist",
+    "build",
+    "vendor",
+    ".git",
+    "target",
+    "coverage",
+];
+
+const MAX_JS_FILE_BYTES: u64 = 512 * 1024;
+
+fn is_next_electron_or_tauri_app(repo_root: &Path) -> bool {
+    if repo_root.join("src-tauri/tauri.conf.json").is_file()
+        || repo_root.join("tauri.conf.json").is_file()
+    {
+        return true;
+    }
+    for cfg in [
+        "next.config.js",
+        "next.config.mjs",
+        "next.config.ts",
+        "next.config.cjs",
+    ] {
+        if repo_root.join(cfg).is_file() {
+            return true;
+        }
+    }
+    for dir in ["pages/api", "app/api", "apps/web/pages/api", "apps/web/app/api"] {
+        if repo_root.join(dir).is_dir() {
+            return true;
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(repo_root.join("package.json"))
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        for section in ["dependencies", "devDependencies"] {
+            if let Some(obj) = val.get(section).and_then(|v| v.as_object())
+                && (obj.contains_key("next")
+                    || obj.contains_key("electron")
+                    || obj.contains_key("@tauri-apps/api")
+                    || obj.contains_key("@tauri-apps/cli"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_eligible_js_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if !name.ends_with(".js") || name.ends_with(".min.js") {
+        return false;
+    }
+    match fs::metadata(path) {
+        Ok(meta) => meta.len() <= MAX_JS_FILE_BYTES,
+        Err(_) => false,
+    }
+}
+
+fn collect_vanilla_js_files(repo_root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+
+    // Direct *.js files at repo root
+    if let Ok(entries) = fs::read_dir(repo_root) {
+        let mut root_files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| is_eligible_js_file(p))
+            .collect();
+        root_files.sort();
+        out.extend(root_files);
+    }
+
+    // Recursive src/**/*.js
+    let src_dir = repo_root.join("src");
+    if src_dir.is_dir() {
+        collect_js_files_recursive(&src_dir, &mut out);
+    }
+
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn collect_js_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            let dir_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if SKIP_JS_DIRS.contains(&dir_name) {
+                continue;
+            }
+            collect_js_files_recursive(&path, out);
+        } else if is_eligible_js_file(&path) {
+            out.push(path);
+        }
+    }
+}
+
+fn lower_vanilla_js_repo(repo_root: &Path) -> Result<IrProgram, String> {
+    let dom = parse_html_file(repo_root, "index.html")?;
+    let pb_schema = PocketBaseSchema::default();
+    let js_files = collect_vanilla_js_files(repo_root);
+    let primary_source = if repo_root.join("src").is_dir() {
+        "src".to_string()
+    } else if let Some(first) = js_files.first() {
+        first
+            .strip_prefix(repo_root)
+            .unwrap_or(first)
+            .to_string_lossy()
+            .replace('\\', "/")
+    } else {
+        "index.html".to_string()
+    };
+
+    let mut ir = IrProgram {
+        entries: BTreeMap::new(),
+        functions: BTreeMap::new(),
+        not_mapped: Vec::new(),
+        primary_source,
+    };
+
+    for file in &js_files {
+        let rel = file
+            .strip_prefix(repo_root)
+            .unwrap_or(file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let Ok(src) = fs::read_to_string(file) else {
+            ir.not_mapped.push(NotMappedSurface {
+                surface: Surface::Ui,
+                kind: "js_module".into(),
+                selector: rel.clone(),
+                evidence: format!("{rel}:1"),
+                reason: "failed to read JS file".into(),
+            });
+            continue;
+        };
+
+        let stem = module_state_stem(&rel);
+        let lines = LineIndex::new(rel.clone(), src);
+        let alloc = Allocator::default();
+        let prog = parse_js(&alloc, &lines.source, true);
+
+        let discovered = discover_all_event_bindings(&prog, &lines);
+        let funcs = index_functions(&prog);
+        let async_funcs = index_async_functions(&prog);
+        let module_state = collect_module_state_vars(&prog);
+        let channels = find_broadcast_channels(&prog);
+        let realtime_subs = BTreeMap::new();
+        let sw_rules = BTreeMap::new();
+        let snapshot_pattern = resolve_snapshot_key_pattern(&funcs);
+
+        let lctx = LowerCtx {
+            lines: &lines,
+            funcs: &funcs,
+            pb_schema: &pb_schema,
+            channels: &channels,
+            realtime_subs: &realtime_subs,
+            sw_rules: &sw_rules,
+            snapshot_pattern: &snapshot_pattern,
+            module_state: &module_state,
+            async_funcs: &async_funcs,
+        };
+
+        ir.not_mapped.extend(discovered.not_mapped);
+
+        // Lower top-level functions in this module
+        let mut local_fn_keys: BTreeMap<String, String> = BTreeMap::new();
+        for (fname, body) in &funcs {
+            let mut lowered = lower_block(&lctx, &body.statements);
+            append_module_state_effects(
+                &lines.rel_path,
+                &module_state,
+                &body.statements,
+                &lines,
+                &mut lowered,
+            );
+            if async_funcs.contains(fname) {
+                append_optimistic_fetch_no_catch(
+                    &lines.rel_path,
+                    fname,
+                    &body.statements,
+                    &module_state,
+                    &lines,
+                    &mut lowered,
+                );
+            }
+            let fn_key = if ir.functions.contains_key(fname) {
+                format!("{stem}_{fname}")
+            } else {
+                fname.clone()
+            };
+            local_fn_keys.insert(fname.clone(), fn_key.clone());
+            ir.functions.insert(fn_key, lowered);
+        }
+
+        // Register discovered event bindings
+        for binding in &discovered.mapped {
+            let trigger = build_trigger(binding, &dom);
+            let (raw_action, raw_hname, inline_stmts) = classify_binding(&lctx, binding);
+            let handler_name = if let Some(mapped) = local_fn_keys.get(&raw_hname) {
+                mapped.clone()
+            } else if inline_stmts.is_some() && ir.functions.contains_key(&raw_hname) {
+                format!("{stem}_{raw_hname}")
+            } else {
+                raw_hname.clone()
+            };
+            if let Some(stmts) = inline_stmts {
+                ir.functions.entry(handler_name.clone()).or_insert(stmts);
+            }
+            let action = if ir.entries.contains_key(&raw_action)
+                && ir
+                    .entries
+                    .get(&raw_action)
+                    .is_some_and(|e| e.handler_name != handler_name)
+            {
+                format!("{raw_action}.{stem}")
+            } else {
+                raw_action
+            };
+            ir.entries
+                .entry(action.clone())
+                .and_modify(|e| {
+                    if !e
+                        .triggers
+                        .iter()
+                        .any(|t| t.selector == trigger.selector && t.event == trigger.event)
+                    {
+                        e.triggers.push(trigger.clone());
+                    }
+                })
+                .or_insert_with(|| IrEntry {
+                    action,
+                    handler_name,
+                    triggers: vec![trigger],
+                });
+        }
+    }
+
+    Ok(ir)
+}
+
+// ============================================================================
+// Upgrade 2 & 3: Module-level state tracking + optimistic fetch without catch
+// ============================================================================
+
+pub(crate) fn module_state_stem(rel_path: &str) -> String {
+    let stem = Path::new(rel_path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "mod".into());
+    sanitize_segment(&stem)
+}
+
+fn sanitize_segment(s: &str) -> String {
+    let out: String = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        "anon".into()
+    } else {
+        out
+    }
+}
+
+/// Collect top-level `let`/`var` variables (excluding function initializers)
+/// and `const x = new Map() / new Set() / {}` in a JS/TS module.
+pub(crate) fn collect_module_state_vars(prog: &Program<'_>) -> BTreeSet<String> {
+    let mut vars = BTreeSet::new();
+    for stmt in &prog.body {
+        let vd = match stmt {
+            Statement::VariableDeclaration(vd) => Some(vd.as_ref()),
+            Statement::ExportNamedDeclaration(exp) => match &exp.declaration {
+                Some(Declaration::VariableDeclaration(vd)) => Some(vd.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(vd) = vd else {
+            continue;
+        };
+        match vd.kind {
+            oxc_ast::ast::VariableDeclarationKind::Let
+            | oxc_ast::ast::VariableDeclarationKind::Var => {
+                for decl in &vd.declarations {
+                    let BindingPattern::BindingIdentifier(id) = &decl.id else {
+                        continue;
+                    };
+                    let is_fn = decl.init.as_ref().is_some_and(|e| {
+                        matches!(
+                            unwrap_parens_and_await(e),
+                            Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_)
+                        )
+                    });
+                    if !is_fn {
+                        vars.insert(id.name.as_str().to_string());
+                    }
+                }
+            }
+            oxc_ast::ast::VariableDeclarationKind::Const => {
+                for decl in &vd.declarations {
+                    let BindingPattern::BindingIdentifier(id) = &decl.id else {
+                        continue;
+                    };
+                    let Some(init) = &decl.init else {
+                        continue;
+                    };
+                    let inner = unwrap_parens_and_await(init);
+                    let is_mutable_container = match inner {
+                        Expression::ObjectExpression(_) => true,
+                        Expression::NewExpression(ne) => {
+                            matches!(ident_name(&ne.callee), Some("Map" | "Set"))
+                        }
+                        _ => false,
+                    };
+                    if is_mutable_container {
+                        vars.insert(id.name.as_str().to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    vars
+}
+
+fn index_async_functions(prog: &Program<'_>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for stmt in &prog.body {
+        match stmt {
+            Statement::FunctionDeclaration(fd) => {
+                if fd.r#async
+                    && let Some(id) = &fd.id
+                {
+                    out.insert(id.name.as_str().to_string());
+                }
+            }
+            Statement::ExportNamedDeclaration(exp) => {
+                if let Some(Declaration::FunctionDeclaration(fd)) = &exp.declaration
+                    && fd.r#async
+                    && let Some(id) = &fd.id
+                {
+                    out.insert(id.name.as_str().to_string());
+                }
+            }
+            Statement::VariableDeclaration(vd) => {
+                for decl in &vd.declarations {
+                    if let BindingPattern::BindingIdentifier(id) = &decl.id
+                        && let Some(init) = &decl.init
+                    {
+                        let is_async = match unwrap_parens_and_await(init) {
+                            Expression::ArrowFunctionExpression(f) => f.r#async,
+                            Expression::FunctionExpression(f) => f.r#async,
+                            _ => false,
+                        };
+                        if is_async {
+                            out.insert(id.name.as_str().to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn binding_has_async_inline(binding: &EventBinding<'_>, lines: &LineIndex) -> bool {
+    let BoundHandler::InlineArrow(body) = &binding.handler else {
+        return false;
+    };
+    let start = body.span.start as usize;
+    let prefix_start = start.saturating_sub(80);
+    let prefix = &lines.source[prefix_start..start.min(lines.source.len())];
+    prefix.contains("async")
+}
+
+pub(crate) fn append_module_state_effects(
+    rel_path: &str,
+    module_state: &BTreeSet<String>,
+    stmts: &[Statement<'_>],
+    lines: &LineIndex,
+    out: &mut Vec<IrStmt>,
+) {
+    if module_state.is_empty() {
+        return;
+    }
+    let refs: Vec<&Statement<'_>> = stmts.iter().collect();
+    append_module_state_effects_refs(rel_path, module_state, &refs, lines, out);
+}
+
+pub(crate) fn append_module_state_effects_refs(
+    rel_path: &str,
+    module_state: &BTreeSet<String>,
+    stmts: &[&Statement<'_>],
+    lines: &LineIndex,
+    out: &mut Vec<IrStmt>,
+) {
+    if module_state.is_empty() {
+        return;
+    }
+    let stem = module_state_stem(rel_path);
+    let mut shadowed = BTreeSet::new();
+    collect_local_decls(stmts, &mut shadowed);
+
+    let mut seen: BTreeSet<(String, &'static str)> = BTreeSet::new();
+    let mut events: Vec<(String, &'static str, String)> = Vec::new();
+    let mut collector = StateAccessCollector {
+        module_state,
+        shadowed: &shadowed,
+        lines,
+        seen: &mut seen,
+        events: &mut events,
+    };
+
+    for stmt in stmts {
+        collector.visit_stmt(stmt);
+    }
+
+    for (var, kind, ev) in events {
+        out.push(IrStmt::Emit(Effect {
+            op: EffectOp::StateChange,
+            target: format!("state:{stem}:{var}"),
+            reversible: Reversibility::Yes,
+            timing: Timing::immediate(),
+            evidence: vec![ev],
+            scope: Scope::Session,
+            detail: Some(format!("{kind} {var}")),
+            expires: None,
+        }));
+    }
+}
+
+fn collect_local_decls(stmts: &[&Statement<'_>], out: &mut BTreeSet<String>) {
+    for stmt in stmts {
+        if let Statement::VariableDeclaration(vd) = stmt {
+            for decl in &vd.declarations {
+                if let BindingPattern::BindingIdentifier(id) = &decl.id {
+                    out.insert(id.name.as_str().to_string());
+                }
+            }
+        }
+    }
+}
+
+struct StateAccessCollector<'a> {
+    module_state: &'a BTreeSet<String>,
+    shadowed: &'a BTreeSet<String>,
+    lines: &'a LineIndex,
+    seen: &'a mut BTreeSet<(String, &'static str)>,
+    events: &'a mut Vec<(String, &'static str, String)>,
+}
+
+impl<'a> StateAccessCollector<'a> {
+    fn record(&mut self, var: &str, kind: &'static str, span: oxc_span::Span) {
+        if !self.module_state.contains(var) || self.shadowed.contains(var) {
+            return;
+        }
+        let key = (var.to_string(), kind);
+        if self.seen.insert(key) {
+            self.events
+                .push((var.to_string(), kind, self.lines.ev(span)));
+        }
+    }
+
+    fn visit_stmt(&mut self, stmt: &Statement<'_>) {
+        match stmt {
+            Statement::ExpressionStatement(es) => self.visit_expr(&es.expression),
+            Statement::ReturnStatement(ret) => {
+                if let Some(arg) = &ret.argument {
+                    self.visit_expr(arg);
+                }
+            }
+            Statement::VariableDeclaration(vd) => {
+                for decl in &vd.declarations {
+                    if let Some(init) = &decl.init {
+                        self.visit_expr(init);
+                    }
+                }
+            }
+            Statement::BlockStatement(bs) => {
+                for s in &bs.body {
+                    self.visit_stmt(s);
+                }
+            }
+            Statement::IfStatement(ifs) => {
+                self.visit_expr(&ifs.test);
+                self.visit_stmt(&ifs.consequent);
+                if let Some(alt) = &ifs.alternate {
+                    self.visit_stmt(alt);
+                }
+            }
+            Statement::TryStatement(ts) => {
+                for s in &ts.block.body {
+                    self.visit_stmt(s);
+                }
+                if let Some(h) = &ts.handler {
+                    for s in &h.body.body {
+                        self.visit_stmt(s);
+                    }
+                }
+                if let Some(f) = &ts.finalizer {
+                    for s in &f.body {
+                        self.visit_stmt(s);
+                    }
+                }
+            }
+            Statement::ForStatement(fs_) => self.visit_stmt(&fs_.body),
+            Statement::ForInStatement(fi) => {
+                self.visit_expr(&fi.right);
+                self.visit_stmt(&fi.body);
+            }
+            Statement::ForOfStatement(fo) => {
+                self.visit_expr(&fo.right);
+                self.visit_stmt(&fo.body);
+            }
+            Statement::WhileStatement(ws) => {
+                self.visit_expr(&ws.test);
+                self.visit_stmt(&ws.body);
+            }
+            Statement::SwitchStatement(sw) => {
+                self.visit_expr(&sw.discriminant);
+                for case in &sw.cases {
+                    for s in &case.consequent {
+                        self.visit_stmt(s);
+                    }
+                }
+            }
+            Statement::ThrowStatement(ts) => self.visit_expr(&ts.argument),
+            _ => {}
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &Expression<'_>) {
+        match expr {
+            Expression::Identifier(id) => {
+                self.record(id.name.as_str(), "read", id.span);
+            }
+            Expression::AssignmentExpression(ae) => {
+                if let Some(ident) = ae.left.as_simple_assignment_target() {
+                    match ident {
+                        oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                            let kind = if ae.operator == AssignmentOperator::Assign
+                                && is_clear_value_expr(&ae.right)
+                            {
+                                "clear"
+                            } else {
+                                "write"
+                            };
+                            self.record(id.name.as_str(), kind, ae.span);
+                        }
+                        oxc_ast::ast::SimpleAssignmentTarget::StaticMemberExpression(m) => {
+                            if let Some(name) = ident_name(&m.object) {
+                                self.record(name, "write", ae.span);
+                            } else {
+                                self.visit_expr(&m.object);
+                            }
+                        }
+                        oxc_ast::ast::SimpleAssignmentTarget::ComputedMemberExpression(m) => {
+                            if let Some(name) = ident_name(&m.object) {
+                                self.record(name, "write", ae.span);
+                            } else {
+                                self.visit_expr(&m.object);
+                            }
+                            self.visit_expr(&m.expression);
+                        }
+                        _ => {}
+                    }
+                }
+                self.visit_expr(&ae.right);
+            }
+            Expression::UpdateExpression(ue) => {
+                if let oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(id) =
+                    &ue.argument
+                {
+                    self.record(id.name.as_str(), "write", ue.span);
+                }
+            }
+            Expression::CallExpression(call) => {
+                if let Expression::StaticMemberExpression(m) = unwrap_parens_and_await(&call.callee)
+                    && let Some(obj_name) = ident_name(unwrap_parens_and_await(&m.object))
+                {
+                    match m.property.name.as_str() {
+                        "delete" | "clear" => {
+                            self.record(obj_name, "clear", call.span);
+                        }
+                        "set" | "add" => {
+                            self.record(obj_name, "write", call.span);
+                        }
+                        _ => {
+                            self.record(obj_name, "read", m.object.span());
+                        }
+                    }
+                } else {
+                    self.visit_expr(&call.callee);
+                }
+                for arg in &call.arguments {
+                    if let Some(e) = arg.as_expression() {
+                        self.visit_expr(e);
+                    }
+                }
+            }
+            Expression::ChainExpression(ch) => match &ch.expression {
+                ChainElement::CallExpression(c) => {
+                    self.visit_expr(&c.callee);
+                    for arg in &c.arguments {
+                        if let Some(e) = arg.as_expression() {
+                            self.visit_expr(e);
+                        }
+                    }
+                }
+                ChainElement::TSNonNullExpression(n) => self.visit_expr(&n.expression),
+                _ => {
+                    if let Some(m) = ch.expression.as_member_expression() {
+                        self.visit_expr(m.object());
+                    }
+                }
+            },
+            Expression::StaticMemberExpression(m) => self.visit_expr(&m.object),
+            Expression::ComputedMemberExpression(m) => {
+                self.visit_expr(&m.object);
+                self.visit_expr(&m.expression);
+            }
+            Expression::ParenthesizedExpression(p) => self.visit_expr(&p.expression),
+            Expression::AwaitExpression(a) => self.visit_expr(&a.argument),
+            Expression::UnaryExpression(u) => self.visit_expr(&u.argument),
+            Expression::BinaryExpression(b) => {
+                self.visit_expr(&b.left);
+                self.visit_expr(&b.right);
+            }
+            Expression::LogicalExpression(l) => {
+                self.visit_expr(&l.left);
+                self.visit_expr(&l.right);
+            }
+            Expression::ConditionalExpression(c) => {
+                self.visit_expr(&c.test);
+                self.visit_expr(&c.consequent);
+                self.visit_expr(&c.alternate);
+            }
+            Expression::ArrayExpression(arr) => {
+                for elem in &arr.elements {
+                    if let Some(e) = elem.as_expression() {
+                        self.visit_expr(e);
+                    }
+                }
+            }
+            Expression::ObjectExpression(obj) => {
+                for prop in &obj.properties {
+                    if let ObjectPropertyKind::ObjectProperty(p) = prop {
+                        self.visit_expr(&p.value);
+                    }
+                }
+            }
+            Expression::TemplateLiteral(tl) => {
+                for e in &tl.expressions {
+                    self.visit_expr(e);
+                }
+            }
+            Expression::SequenceExpression(seq) => {
+                for e in &seq.expressions {
+                    self.visit_expr(e);
+                }
+            }
+            Expression::ArrowFunctionExpression(af) => {
+                for s in &af.body.statements {
+                    self.visit_stmt(s);
+                }
+            }
+            Expression::FunctionExpression(fe) => {
+                if let Some(b) = &fe.body {
+                    for s in &b.statements {
+                        self.visit_stmt(s);
+                    }
+                }
+            }
+            Expression::NewExpression(ne) => {
+                for arg in &ne.arguments {
+                    if let Some(e) = arg.as_expression() {
+                        self.visit_expr(e);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_clear_value_expr(expr: &Expression<'_>) -> bool {
+    match unwrap_parens_and_await(expr) {
+        Expression::NullLiteral(_) => true,
+        Expression::BooleanLiteral(b) => !b.value,
+        Expression::NumericLiteral(n) => n.value == 0.0,
+        Expression::StringLiteral(s) => s.value.is_empty(),
+        Expression::Identifier(id) => id.name.as_str() == "undefined",
+        Expression::UnaryExpression(u) => u.operator == UnaryOperator::Void,
+        _ => false,
+    }
+}
+
+/// Detect optimistic UI state mutations (`set*(...)`, `*.set(...)`, or module-state assignment)
+/// occurring before an `await fetch(...)` that is outside any `TryStatement` and has no `.catch(...)`.
+pub(crate) fn append_optimistic_fetch_no_catch(
+    rel_path: &str,
+    fn_name: &str,
+    stmts: &[Statement<'_>],
+    module_state: &BTreeSet<String>,
+    lines: &LineIndex,
+    out: &mut Vec<IrStmt>,
+) {
+    let mut state_mutated = false;
+    let mut hit_ev: Option<String> = None;
+    scan_optimistic_fetch_stmts(
+        stmts,
+        module_state,
+        lines,
+        false,
+        &mut state_mutated,
+        &mut hit_ev,
+    );
+    if let Some(ev) = hit_ev {
+        let stem = module_state_stem(rel_path);
+        let safe_fn = sanitize_segment(fn_name);
+        out.push(IrStmt::Emit(Effect {
+            op: EffectOp::StateChange,
+            target: format!("pattern:optimistic_no_catch:{stem}:{safe_fn}"),
+            reversible: Reversibility::No,
+            timing: Timing::immediate(),
+            evidence: vec![ev],
+            scope: Scope::Session,
+            detail: Some(
+                "UI/module state mutated before unguarded await fetch() (no try/catch or .catch())"
+                    .into(),
+            ),
+            expires: None,
+        }));
+    }
+}
+
+fn scan_optimistic_fetch_stmts(
+    stmts: &[Statement<'_>],
+    module_state: &BTreeSet<String>,
+    lines: &LineIndex,
+    in_try: bool,
+    state_mutated: &mut bool,
+    hit_ev: &mut Option<String>,
+) {
+    for stmt in stmts {
+        if hit_ev.is_some() {
+            return;
+        }
+        match stmt {
+            Statement::TryStatement(ts) => {
+                // Inside `try { ... }`, `await fetch(...)` is guarded.
+                scan_optimistic_fetch_stmts(
+                    &ts.block.body,
+                    module_state,
+                    lines,
+                    true,
+                    state_mutated,
+                    hit_ev,
+                );
+                if let Some(h) = &ts.handler {
+                    scan_optimistic_fetch_stmts(
+                        &h.body.body,
+                        module_state,
+                        lines,
+                        false,
+                        state_mutated,
+                        hit_ev,
+                    );
+                }
+            }
+            Statement::IfStatement(ifs) => {
+                scan_optimistic_fetch_expr(
+                    &ifs.test,
+                    module_state,
+                    lines,
+                    in_try,
+                    state_mutated,
+                    hit_ev,
+                );
+                scan_optimistic_fetch_stmts(
+                    stmt_slice(&ifs.consequent),
+                    module_state,
+                    lines,
+                    in_try,
+                    state_mutated,
+                    hit_ev,
+                );
+                if let Some(alt) = &ifs.alternate {
+                    scan_optimistic_fetch_stmts(
+                        stmt_slice(alt),
+                        module_state,
+                        lines,
+                        in_try,
+                        state_mutated,
+                        hit_ev,
+                    );
+                }
+            }
+            Statement::BlockStatement(bs) => {
+                scan_optimistic_fetch_stmts(
+                    &bs.body,
+                    module_state,
+                    lines,
+                    in_try,
+                    state_mutated,
+                    hit_ev,
+                );
+            }
+            Statement::ExpressionStatement(es) => {
+                scan_optimistic_fetch_expr(
+                    &es.expression,
+                    module_state,
+                    lines,
+                    in_try,
+                    state_mutated,
+                    hit_ev,
+                );
+            }
+            Statement::VariableDeclaration(vd) => {
+                for decl in &vd.declarations {
+                    if let Some(init) = &decl.init {
+                        scan_optimistic_fetch_expr(
+                            init,
+                            module_state,
+                            lines,
+                            in_try,
+                            state_mutated,
+                            hit_ev,
+                        );
+                    }
+                }
+            }
+            Statement::ReturnStatement(ret) => {
+                if let Some(arg) = &ret.argument {
+                    scan_optimistic_fetch_expr(
+                        arg,
+                        module_state,
+                        lines,
+                        in_try,
+                        state_mutated,
+                        hit_ev,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn scan_optimistic_fetch_expr(
+    expr: &Expression<'_>,
+    module_state: &BTreeSet<String>,
+    lines: &LineIndex,
+    in_try: bool,
+    state_mutated: &mut bool,
+    hit_ev: &mut Option<String>,
+) {
+    if hit_ev.is_some() {
+        return;
+    }
+    match expr {
+        Expression::AwaitExpression(aw) => {
+            if *state_mutated
+                && !in_try
+                && is_fetch_call_expr(&aw.argument)
+                && !expr_has_catch_chain(&aw.argument)
+            {
+                *hit_ev = Some(lines.ev(aw.span));
+                return;
+            }
+            scan_optimistic_fetch_expr(&aw.argument, module_state, lines, in_try, state_mutated, hit_ev);
+        }
+        Expression::AssignmentExpression(ae) => {
+            if let Some(target) = ae.left.as_simple_assignment_target() {
+                match target {
+                    oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                        if module_state.contains(id.name.as_str()) {
+                            *state_mutated = true;
+                        }
+                    }
+                    oxc_ast::ast::SimpleAssignmentTarget::StaticMemberExpression(m) => {
+                        if let Some(name) = ident_name(&m.object)
+                            && module_state.contains(name)
+                        {
+                            *state_mutated = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            scan_optimistic_fetch_expr(&ae.right, module_state, lines, in_try, state_mutated, hit_ev);
+        }
+        Expression::CallExpression(call) => {
+            if let Some(name) = ident_name(&call.callee)
+                && is_ui_setter_name(name)
+            {
+                *state_mutated = true;
+            } else if let Expression::StaticMemberExpression(m) = unwrap_parens_and_await(&call.callee)
+                && m.property.name.as_str() == "set"
+            {
+                *state_mutated = true;
+            }
+            for arg in &call.arguments {
+                if let Some(e) = arg.as_expression() {
+                    scan_optimistic_fetch_expr(e, module_state, lines, in_try, state_mutated, hit_ev);
+                }
+            }
+        }
+        Expression::ParenthesizedExpression(p) => {
+            scan_optimistic_fetch_expr(&p.expression, module_state, lines, in_try, state_mutated, hit_ev);
+        }
+        Expression::LogicalExpression(l) => {
+            scan_optimistic_fetch_expr(&l.left, module_state, lines, in_try, state_mutated, hit_ev);
+            scan_optimistic_fetch_expr(&l.right, module_state, lines, in_try, state_mutated, hit_ev);
+        }
+        Expression::ConditionalExpression(c) => {
+            scan_optimistic_fetch_expr(&c.test, module_state, lines, in_try, state_mutated, hit_ev);
+            scan_optimistic_fetch_expr(&c.consequent, module_state, lines, in_try, state_mutated, hit_ev);
+            scan_optimistic_fetch_expr(&c.alternate, module_state, lines, in_try, state_mutated, hit_ev);
+        }
+        _ => {}
+    }
+}
+
+fn is_ui_setter_name(name: &str) -> bool {
+    name.len() > 3 && name.starts_with("set") && name.as_bytes()[3].is_ascii_uppercase()
+}
+
+fn is_fetch_call_expr(expr: &Expression<'_>) -> bool {
+    let mut cur = expr;
+    loop {
+        match cur {
+            Expression::ParenthesizedExpression(p) => cur = &p.expression,
+            Expression::CallExpression(call) => {
+                if ident_name(&call.callee) == Some("fetch") {
+                    return true;
+                }
+                if let Expression::StaticMemberExpression(m) = unwrap_parens_and_await(&call.callee) {
+                    if m.property.name.as_str() == "fetch"
+                        && matches!(ident_name(&m.object), Some("window" | "globalThis"))
+                    {
+                        return true;
+                    }
+                    cur = &m.object;
+                    continue;
+                }
+                return false;
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn expr_has_catch_chain(expr: &Expression<'_>) -> bool {
+    let mut cur = expr;
+    loop {
+        match cur {
+            Expression::ParenthesizedExpression(p) => cur = &p.expression,
+            Expression::CallExpression(call) => {
+                if let Some(m) = call.callee.as_member_expression() {
+                    if m.static_property_name() == Some("catch") {
+                        return true;
+                    }
+                    cur = m.object();
+                    continue;
+                }
+                return false;
+            }
+            _ => return false,
+        }
+    }
 }

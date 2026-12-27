@@ -30,6 +30,10 @@ use serde_json::json;
 
 use crate::frontend::LanguageFrontend;
 use crate::frontends::js::{LineIndex, ident_name, lit_str, unwrap_parens_and_await};
+use crate::frontends::js_oxc::{
+    append_module_state_effects, append_module_state_effects_refs,
+    append_optimistic_fetch_no_catch, collect_module_state_vars,
+};
 use crate::ir::{IrEntry, IrProgram, IrStmt};
 use crate::schema::{
     Atomicity, ConditionGuard, Effect, EffectOp, NotMappedSurface, Outcome, Reversibility, Scope,
@@ -664,6 +668,7 @@ fn lower_api_route(
         .program;
 
     let imports = parse_imports(repo_root, rel_path, &prog);
+    let module_state = collect_module_state_vars(&prog);
     let Some((handler_body, handler_span)) = find_default_export_body(&prog) else {
         return Vec::new();
     };
@@ -811,6 +816,8 @@ fn lower_api_route(
             continue;
         }
 
+        append_module_state_effects_refs(rel_path, &module_state, &body_stmts, &lines, &mut stmts);
+
         // If the controller itself couldn't be resolved, mark partial honestly
         if called_controller && !controller_emitted && !stmts_have_effect(&stmts) {
             stmts.push(IrStmt::Emit(Effect {
@@ -849,6 +856,7 @@ fn load_controller_facts(
         .program;
 
     let local_fns = index_all_functions(&prog);
+    let module_state = collect_module_state_vars(&prog);
     let (body, _span) = find_default_export_body(&prog)?;
 
     // Check for the owner / member / none role pattern (e.g. deleteCollectionById.ts):
@@ -927,6 +935,13 @@ fn load_controller_facts(
     }
 
     linear_stmts.extend(sinks.into_ir_stmts());
+    append_module_state_effects(
+        rel_path,
+        &module_state,
+        &body.statements,
+        &lines,
+        &mut linear_stmts,
+    );
 
     Some(ControllerFacts {
         has_role_branches: false,
@@ -1787,6 +1802,7 @@ fn lower_modal_components(
 
         // Map local mutation variable names -> RouterHookInfo
         // e.g. `const deleteCollection = useDeleteCollection(...)`
+        let module_state = collect_module_state_vars(&prog);
         let mut local_hooks: BTreeMap<String, &RouterHookInfo> = BTreeMap::new();
         let Some((comp_body, _)) = find_default_export_body(&prog) else {
             continue;
@@ -1809,6 +1825,7 @@ fn lower_modal_components(
         // Find `submit` function body inside component
         let mut submit_body = None;
         let mut submit_span = None;
+        let mut submit_is_async = false;
         for stmt in &comp_body.statements {
             match stmt {
                 Statement::VariableDeclaration(vd) => {
@@ -1820,6 +1837,7 @@ fn lower_modal_components(
                         {
                             submit_body = Some(fb);
                             submit_span = Some(decl.span);
+                            submit_is_async = fn_is_async(init);
                         }
                     }
                 }
@@ -1830,6 +1848,7 @@ fn lower_modal_components(
                     {
                         submit_body = Some(fb.as_ref());
                         submit_span = Some(fd.span);
+                        submit_is_async = fd.r#async;
                     }
                 }
                 _ => {}
@@ -1944,6 +1963,23 @@ fn lower_modal_components(
         }
         for eff in hook_opt {
             stmts.push(IrStmt::Emit(eff));
+        }
+        append_module_state_effects(
+            &rel,
+            &module_state,
+            &submit_body.statements,
+            &lines,
+            &mut stmts,
+        );
+        if submit_is_async {
+            append_optimistic_fetch_no_catch(
+                &rel,
+                &format!("{stem}_submit"),
+                &submit_body.statements,
+                &module_state,
+                &lines,
+                &mut stmts,
+            );
         }
         stmts.extend(backend_stmts.clone());
         if !hook_inv.is_empty() {
@@ -2220,6 +2256,14 @@ fn fn_body_of<'a>(expr: &'a Expression<'a>) -> Option<&'a FunctionBody<'a>> {
         Expression::ArrowFunctionExpression(f) => Some(f.body.as_ref()),
         Expression::FunctionExpression(f) => f.body.as_deref(),
         _ => None,
+    }
+}
+
+fn fn_is_async(expr: &Expression<'_>) -> bool {
+    match unwrap_parens_and_await(expr) {
+        Expression::ArrowFunctionExpression(f) => f.r#async,
+        Expression::FunctionExpression(f) => f.r#async,
+        _ => false,
     }
 }
 

@@ -16,6 +16,7 @@ use trans_state::graph::{
 };
 use trans_state::graphql::execute_graphql;
 use trans_state::hash::verify_manifest_hashes;
+use trans_state::mcp::serve_mcp_stdio;
 use trans_state::schema::{Surface, TransitionLibrary};
 use trans_state::serve::serve_blocking;
 use trans_state::yaml::to_canonical_yaml;
@@ -198,6 +199,8 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:8787")]
         bind: String,
     },
+    /// Run the zero-dependency stdio MCP (Model Context Protocol) JSON-RPC 2.0 server
+    Mcp,
     /// Run deterministic static security, atomicity, IPC, and shared-state audit
     Audit {
         /// Extract and audit a repo on the fly (mutually exclusive with --manifest)
@@ -508,6 +511,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 index.list_apps().len()
             );
             serve_blocking(&bind, Arc::new(index))?;
+        }
+        Command::Mcp => {
+            serve_mcp_stdio(&registry)?;
         }
     }
     Ok(())
