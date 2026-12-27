@@ -129,15 +129,73 @@ struct ShLine {
     text: String,
 }
 
+fn extract_heredoc_delim(line: &str) -> Option<(String, bool)> {
+    // Match `<<EOF`, `<<'EOF'`, `<<"EOF"`, `<<-EOF`, `<<-'EOF'` (but NOT `<<<` herestring).
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_sq = false;
+    let mut in_dq = false;
+    while i + 1 < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && !in_sq {
+            i += 2;
+            continue;
+        }
+        if b == b'\'' && !in_dq {
+            in_sq = !in_sq;
+        } else if b == b'"' && !in_sq {
+            in_dq = !in_dq;
+        } else if !in_sq && !in_dq && b == b'<' && bytes[i + 1] == b'<' {
+            if i + 2 < bytes.len() && bytes[i + 2] == b'<' {
+                i += 3;
+                continue;
+            }
+            let mut rest = &line[i + 2..];
+            let strip_tabs = if let Some(r) = rest.strip_prefix('-') {
+                rest = r;
+                true
+            } else {
+                false
+            };
+            let tok = rest.trim_start().split_whitespace().next()?;
+            let delim = tok
+                .trim_matches('\'')
+                .trim_matches('"')
+                .trim_end_matches(';');
+            if !delim.is_empty()
+                && delim
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                return Some((delim.to_string(), strip_tabs));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 fn build_shell_logical_lines(src: &str) -> Vec<ShLine> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut start_line = 0usize;
     let mut open_dquote = false;
     let mut open_squote = false;
+    let mut heredoc_end: Option<(String, bool)> = None;
 
     for (idx, raw) in src.lines().enumerate() {
         let line_no = idx + 1;
+        if let Some((ref delim, strip_tabs)) = heredoc_end {
+            let candidate = if strip_tabs {
+                raw.trim_start_matches('\t').trim_end()
+            } else {
+                raw.trim_end()
+            };
+            if candidate == delim {
+                heredoc_end = None;
+            }
+            continue;
+        }
         let trimmed = raw.trim();
         if cur.is_empty() && (trimmed.is_empty() || trimmed.starts_with('#')) {
             continue;
@@ -172,6 +230,9 @@ fn build_shell_logical_lines(src: &str) -> Vec<ShLine> {
         }
 
         if !continued && !open_dquote && !open_squote {
+            if let Some(hd) = extract_heredoc_delim(&cur) {
+                heredoc_end = Some(hd);
+            }
             out.push(ShLine {
                 line_no: start_line,
                 text: std::mem::take(&mut cur),
@@ -307,10 +368,22 @@ fn normalize_shell_guard(cond: &str, ev: &str) -> (ConditionGuard, ConditionGuar
         )
     };
 
-    if cond.contains("! -f ") || cond.contains("! -e ") || cond.contains("! -d ") {
+    if cond.contains("! -f ")
+        || cond.contains("! -e ")
+        || cond.contains("! -d ")
+        || cond.contains("! -x ")
+        || cond.contains("! -r ")
+        || cond.contains("! -s ")
+    {
         return mk("os.path_exists", json!(false), json!(true));
     }
-    if cond.contains("-f ") || cond.contains("-e ") || cond.contains("-d ") {
+    if cond.contains("-f ")
+        || cond.contains("-e ")
+        || cond.contains("-d ")
+        || cond.contains("-x ")
+        || cond.contains("-r ")
+        || cond.contains("-s ")
+    {
         return mk("os.path_exists", json!(true), json!(false));
     }
     if cond.contains("-n ") {

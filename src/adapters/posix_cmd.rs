@@ -273,22 +273,60 @@ pub fn classify_posix_command(raw_cmd: &str, evidence: &str) -> Vec<Effect> {
             }
         }
         "systemctl" => {
-            let sub = args.first().map(String::as_str).unwrap_or("unknown");
-            let unit = args.get(1).map(String::as_str).unwrap_or("<unit>");
-            let op = match sub {
-                "start" | "restart" | "reload" | "enable" | "stop" | "disable" | "mask" => EffectOp::StateChange,
-                _ => EffectOp::UnknownEffect,
-            };
-            effects.push(Effect {
-                op,
-                target: format!("proc:systemd/{unit}"),
-                reversible: Reversibility::Yes,
-                timing: Timing::immediate(),
-                evidence: ev,
-                scope: Scope::Global,
-                detail: Some(format!("systemctl {sub} {unit}")),
-                expires: None,
-            });
+            let pos: Vec<&str> = args
+                .iter()
+                .map(String::as_str)
+                .filter(|a| !a.starts_with('-'))
+                .collect();
+            let sub = pos.first().copied().unwrap_or("unknown");
+            // Read-only systemd queries emit no side effects.
+            if matches!(
+                sub,
+                "status"
+                    | "is-active"
+                    | "is-enabled"
+                    | "is-failed"
+                    | "list-timers"
+                    | "list-units"
+                    | "list-unit-files"
+                    | "show"
+                    | "cat"
+            ) {
+                // pure read-only query
+            } else {
+                let unit = if matches!(sub, "daemon-reload" | "daemon-reexec") {
+                    "systemd-manager"
+                } else {
+                    pos.get(1).copied().unwrap_or("<unit>")
+                };
+                let op = match sub {
+                    "start"
+                    | "restart"
+                    | "reload"
+                    | "reload-or-restart"
+                    | "try-restart"
+                    | "enable"
+                    | "stop"
+                    | "disable"
+                    | "mask"
+                    | "unmask"
+                    | "daemon-reload"
+                    | "daemon-reexec"
+                    | "reset-failed"
+                    | "preset" => EffectOp::StateChange,
+                    _ => EffectOp::UnknownEffect,
+                };
+                effects.push(Effect {
+                    op,
+                    target: format!("proc:systemd/{unit}"),
+                    reversible: Reversibility::Yes,
+                    timing: Timing::immediate(),
+                    evidence: ev,
+                    scope: Scope::Global,
+                    detail: Some(format!("systemctl {sub} {unit}")),
+                    expires: None,
+                });
+            }
         }
         "docker" | "podman" => {
             let sub = args.join(" ");

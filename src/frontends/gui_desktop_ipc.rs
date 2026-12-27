@@ -120,7 +120,7 @@ fn is_electron_repo(repo_root: &Path) -> bool {
         let Ok(src) = fs::read_to_string(&path) else {
             continue;
         };
-        if !src.contains("electron") {
+        if !src.contains("'electron'") && !src.contains("\"electron\"") {
             continue;
         }
         if js_file_imports_electron(&path, &src) {
@@ -2238,7 +2238,10 @@ impl<'a> ElectronBodyLowerer<'a> {
                             }
                         }
                     }
-                    self.lower_if(if_s, rest, depth, visited, dialogs, &mut out);
+                    if self.lower_if(if_s, rest, depth, visited, dialogs, &mut out) {
+                        // `rest` was already lowered and appended by `lower_if` (O(N), avoids O(2^N) re-probing).
+                        break;
+                    }
                 }
                 _ => {}
             }
@@ -2323,7 +2326,7 @@ impl<'a> ElectronBodyLowerer<'a> {
         visited: &mut BTreeSet<String>,
         dialogs: &mut Vec<PendingDialog>,
         out: &mut Vec<IrStmt>,
-    ) {
+    ) -> bool {
         let ev = self.lines.ev(if_s.test.span());
         let raw = self.lines.snippet(if_s.test.span()).to_string();
         let then_returns = stmt_always_returns(&if_s.consequent);
@@ -2340,7 +2343,7 @@ impl<'a> ElectronBodyLowerer<'a> {
             if let Some(alt) = &if_s.alternate {
                 out.extend(self.lower_stmt_as_vec(alt, depth, visited, &mut inner_dialogs));
             }
-            return;
+            return false;
         }
         if let Some(idx) = find_matching_dialog_idx(&if_s.test, dialogs) {
             let dialog = dialogs[idx].clone();
@@ -2395,7 +2398,7 @@ impl<'a> ElectronBodyLowerer<'a> {
                     else_body,
                 });
             }
-            return;
+            return false;
         }
 
         // 2. fs.existsSync guard -> `os.path_exists`
@@ -2426,7 +2429,7 @@ impl<'a> ElectronBodyLowerer<'a> {
                     else_body,
                 });
             }
-            return;
+            return false;
         }
 
         // 3. Unrecognized guard: emit UNKNOWN_CONDITION ONLY when around destructive mutations.
@@ -2443,9 +2446,7 @@ impl<'a> ElectronBodyLowerer<'a> {
             ir_stmts_have_destructive(&then_body) || ir_stmts_have_destructive(&else_body);
 
         if then_returns && if_s.alternate.is_none() {
-            let mut probe_dialogs = Vec::new();
-            let mut probe_visited = visited.clone();
-            let rest_stmts = self.lower_stmts(rest, depth, &mut probe_visited, &mut probe_dialogs);
+            let rest_stmts = self.lower_stmts(rest, depth, visited, dialogs);
             if ir_stmts_have_destructive(&rest_stmts) {
                 out.push(IrStmt::GuardReturn {
                     true_guard: make_guard("UNKNOWN_CONDITION", json!(true), ev.clone(), Some(raw.clone())),
@@ -2457,6 +2458,8 @@ impl<'a> ElectronBodyLowerer<'a> {
             } else {
                 out.extend(then_body);
             }
+            out.extend(rest_stmts);
+            return true;
         } else if arm_destructive {
             out.push(IrStmt::BranchSplit {
                 then_guard: make_guard("UNKNOWN_CONDITION", json!(true), ev.clone(), Some(raw.clone())),
@@ -2468,6 +2471,7 @@ impl<'a> ElectronBodyLowerer<'a> {
             out.extend(then_body);
             out.extend(else_body);
         }
+        false
     }
 
     fn lower_stmt_as_vec(

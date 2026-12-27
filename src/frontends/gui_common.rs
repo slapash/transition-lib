@@ -23,6 +23,11 @@ const IGNORED_DIRS: &[&str] = &[
     "dist",
     "build",
     "out",
+    "vendor",
+    "third_party",
+    "coverage",
+    "playwright-report",
+    ".cache",
     "__pycache__",
     ".venv",
     "venv",
@@ -32,6 +37,16 @@ const IGNORED_DIRS: &[&str] = &[
     ".kotlin",
     "CMakeFiles",
 ];
+
+const MAX_GUI_SOURCE_BYTES: u64 = 512 * 1024;
+
+fn is_minified_bundle_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".min.js")
+        || lower.ends_with(".min.mjs")
+        || lower.ends_with(".bundle.js")
+        || lower.ends_with("_compressed.js")
+}
 
 /// Deterministically collect files under `root` whose extension matches one of `extensions`
 /// (case-insensitive, without leading dot).
@@ -58,6 +73,16 @@ fn collect_recursive(dir: &Path, extensions: &[&str], out: &mut Vec<PathBuf>) {
             }
             collect_recursive(&path, extensions, out);
         } else if path.is_file() {
+            if let Some(fname) = path.file_name().and_then(|n| n.to_str())
+                && is_minified_bundle_name(fname)
+            {
+                continue;
+            }
+            if let Ok(meta) = fs::metadata(&path)
+                && meta.len() > MAX_GUI_SOURCE_BYTES
+            {
+                continue;
+            }
             let ext = path
                 .extension()
                 .and_then(|e| e.to_str())

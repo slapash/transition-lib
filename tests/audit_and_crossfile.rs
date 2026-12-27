@@ -222,3 +222,68 @@ fn audit_detects_destructive_delete_before_rename() {
         report.findings
     );
 }
+
+#[test]
+fn shell_posix_skips_heredocs_parses_systemctl_user_and_exec_guards() {
+    let dir = make_temp_dir("shell_fixes");
+    let _guard = TempDirGuard(dir.clone());
+
+    fs::write(
+        dir.join("verify.sh"),
+        r#"#!/usr/bin/env bash
+set -eu
+if [ ! -x /usr/bin/python3 ]; then
+  exit 1
+fi
+python3 - <<'PY'
+assert 12 >= 11
+assert 20 > 10
+PY
+systemctl --user daemon-reload
+systemctl --user enable --now forgejo-sync.timer
+systemctl --user is-active forgejo-sync.timer
+systemctl --user list-timers
+"#,
+    )
+    .unwrap();
+
+    let reg = FrontendRegistry::default();
+    let lib = extract_repo_with_registry(&reg, &dir, Some("shell-posix"), Some("shell-fixes"))
+        .expect("extract shell-fixes");
+
+    let act = lib
+        .actions
+        .iter()
+        .find(|a| a.action == "shell.verify")
+        .expect("missing shell.verify");
+
+    for b in &act.branches {
+        for g in &b.guards {
+            assert_ne!(
+                g.predicate, "UNKNOWN_CONDITION",
+                "unexpected UNKNOWN_CONDITION: {:?}",
+                g
+            );
+        }
+        for e in &b.effects {
+            assert_ne!(
+                e.op,
+                EffectOp::UnknownEffect,
+                "unexpected UNKNOWN_EFFECT: {:?}",
+                e
+            );
+            assert!(
+                !e.target.contains("=11") && !e.target.contains("10"),
+                "heredoc body leaked into shell effects: {:?}",
+                e
+            );
+        }
+    }
+
+    let report = audit_library(&lib);
+    assert_eq!(
+        report.summary.high, 0,
+        "expected 0 high findings on clean script, got: {:?}",
+        report.findings
+    );
+}
