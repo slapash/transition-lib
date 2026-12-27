@@ -1,4 +1,5 @@
 pub mod c_cli;
+pub mod gui_android;
 pub mod gui_common;
 pub mod gui_desktop_ipc;
 pub mod gui_gtk;

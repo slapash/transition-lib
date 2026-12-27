@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use crate::frontends::c_cli::CCliFrontend;
+use crate::frontends::gui_android::GuiAndroidFrontend;
 use crate::frontends::gui_desktop_ipc::GuiDesktopIpcFrontend;
 use crate::frontends::gui_gtk::GuiGtkFrontend;
 use crate::frontends::gui_qt::GuiQtFrontend;
@@ -56,6 +57,7 @@ impl Default for FrontendRegistry {
         reg.register(Box::new(GuiGtkFrontend));
         reg.register(Box::new(GuiQtFrontend));
         reg.register(Box::new(GuiDesktopIpcFrontend));
+        reg.register(Box::new(GuiAndroidFrontend));
         reg
     }
 }

@@ -288,6 +288,11 @@ pub const VOCABULARY: &[PredicateSpec] = &[
         observe: "Check whether the desktop IPC channel/command is permitted by preload/capability policy.",
         kind: PredicateDomain::Bool,
     },
+    PredicateSpec {
+        name: "android.permission_granted",
+        observe: "Check whether the required Android runtime permission is granted via checkSelfPermission / requestPermissions.",
+        kind: PredicateDomain::Bool,
+    },
 ];
 
 pub fn validate_predicate(name: &str, value: &Value) -> bool {
