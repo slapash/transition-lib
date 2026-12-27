@@ -76,6 +76,36 @@ impl LanguageFrontend for GuiDesktopIpcFrontend {
     }
 }
 
+pub struct GuiElectronFrontend;
+
+impl LanguageFrontend for GuiElectronFrontend {
+    fn id(&self) -> &'static str {
+        "gui-electron"
+    }
+
+    fn language(&self) -> &'static str {
+        "electron-gui"
+    }
+
+    fn supports(&self, repo_root: &Path) -> bool {
+        is_electron_repo(repo_root)
+    }
+
+    fn lower(&self, repo_root: &Path) -> Result<IrProgram, String> {
+        let mut ir = IrProgram::default();
+        if is_electron_repo(repo_root) {
+            lower_electron_repo(repo_root, &mut ir)?;
+        }
+        ir.not_mapped.sort_by(|a, b| {
+            a.evidence
+                .cmp(&b.evidence)
+                .then(a.selector.cmp(&b.selector))
+                .then(a.kind.cmp(&b.kind))
+        });
+        Ok(ir)
+    }
+}
+
 // ============================================================================
 // Repo Detection (`supports`)
 // ============================================================================
@@ -684,6 +714,7 @@ struct JsFileAliases {
     store_vars: BTreeSet<String>,
     window_vars: BTreeSet<String>,
     electron_ns: BTreeSet<String>,
+    str_consts: BTreeMap<String, String>,
 }
 
 impl JsFileAliases {
@@ -691,6 +722,7 @@ impl JsFileAliases {
         let mut a = Self::default();
         // Always include canonical Electron / Node module names so bare idioms work.
         a.ipc_main_names.insert("ipcMain".into());
+        a.ipc_main_names.insert("ipc".into());
         a.ipc_renderer_names.insert("ipcRenderer".into());
         a.context_bridge_names.insert("contextBridge".into());
         a.dialog_names.insert("dialog".into());
@@ -733,6 +765,11 @@ impl JsFileAliases {
                     }
                 }
                 Statement::VariableDeclaration(vd) => a.scan_var_decl(vd),
+                Statement::ExportNamedDeclaration(exp) => {
+                    if let Some(oxc_ast::ast::Declaration::VariableDeclaration(vd)) = &exp.declaration {
+                        a.scan_var_decl(vd);
+                    }
+                }
                 _ => {}
             }
         }
@@ -812,8 +849,23 @@ impl JsFileAliases {
                         _ => {}
                     }
                 }
+            } else if let Some(s) = static_string_expr(init_u) {
+                if let BindingPattern::BindingIdentifier(id) = &decl.id {
+                    self.str_consts.insert(id.name.as_str().to_string(), s);
+                }
             }
         }
+    }
+
+    fn resolve_string_arg(&self, arg: Option<&Argument<'_>>) -> Option<String> {
+        let expr = arg?.as_expression()?;
+        if let Some(s) = static_string_expr(expr) {
+            return Some(s);
+        }
+        if let Some(id) = ident_name(unwrap_parens_and_await(expr)) {
+            return self.str_consts.get(id).cloned();
+        }
+        None
     }
 
     fn match_electron_member(&self, expr: &Expression<'_>, set: &BTreeSet<String>, member_name: &str) -> Option<String> {
@@ -827,6 +879,9 @@ impl JsFileAliases {
         } else if let Some(inner) = obj.as_member_expression() {
             if let (Some(ns), Some(sub)) = (ident_name(unwrap_parens_and_await(inner.object())), inner.static_property_name()) {
                 if self.electron_ns.contains(ns) && sub == member_name {
+                    return Some(prop.to_string());
+                }
+                if member_name == "ipcMain" && (sub == "ipcMain" || sub == "ipc") {
                     return Some(prop.to_string());
                 }
             }
@@ -1318,7 +1373,7 @@ impl<'a, 'c> ElectronFileCtx<'a, 'c> {
             let Some(ch_arg) = call.arguments.first() else {
                 return;
             };
-            let Some(channel) = static_string_arg(Some(ch_arg)) else {
+            let Some(channel) = self.aliases.resolve_string_arg(Some(ch_arg)) else {
                 let raw = ch_arg
                     .as_expression()
                     .map(|e| self.lines.snippet(e.span()).to_string())
@@ -1366,7 +1421,7 @@ impl<'a, 'c> ElectronFileCtx<'a, 'c> {
             && matches!(kind.as_str(), "invoke" | "send" | "sendSync")
         {
             if !self.claimed_ipc_spans.contains(&call.span.start) {
-                if let Some(channel) = static_string_arg(call.arguments.first()) {
+                if let Some(channel) = self.aliases.resolve_string_arg(call.arguments.first()) {
                     self.collector
                         .renderer_calls
                         .entry(channel.clone())
@@ -1583,7 +1638,7 @@ impl<'a, 'c> ElectronFileCtx<'a, 'c> {
                     "ipcRenderer",
                 ) && matches!(kind.as_str(), "invoke" | "send" | "sendSync")
                 {
-                    if let Some(ch) = static_string_arg(call.arguments.first()) {
+                    if let Some(ch) = self.aliases.resolve_string_arg(call.arguments.first()) {
                         out.push((kind, ch, call.span));
                     } else {
                         let ev = self.lines.ev(call.span);
@@ -1679,6 +1734,19 @@ impl<'a, 'c> ElectronFileCtx<'a, 'c> {
                 } else {
                     (Vec::new(), false)
                 }
+            }
+            Expression::CallExpression(call) => {
+                // Unwrap higher-order handler wrappers such as
+                // `withAuth(withMetrics(async (event, arg) => { ... }))`.
+                for arg in &call.arguments {
+                    if let Some(inner) = arg.as_expression() {
+                        let (stmts, resolved) = self.lower_handler_expr(Some(inner), _ev);
+                        if resolved {
+                            return (stmts, true);
+                        }
+                    }
+                }
+                (Vec::new(), false)
             }
             _ => (Vec::new(), false),
         }

@@ -1,7 +1,7 @@
 {
   "dsl_version": "0.1",
   "app": "tlib",
-  "commit": "ac41307",
+  "commit": "0e23d26",
   "frontends": [
     "rust"
   ],
@@ -22,7 +22,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "cli.tlib.before",
       "status": "MAPPED",
       "triggers": [
@@ -52,7 +52,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "cli.tlib.before_cmd",
       "status": "MAPPED",
       "triggers": [
@@ -82,7 +82,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "cli.tlib.diff",
       "status": "MAPPED",
       "triggers": [
@@ -112,7 +112,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "cli.tlib.extract",
       "status": "MAPPED",
       "triggers": [
@@ -192,7 +192,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "cli.tlib.frontends",
       "status": "MAPPED",
       "triggers": [
@@ -222,7 +222,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "cli.tlib.graphql",
       "status": "MAPPED",
       "triggers": [
@@ -252,7 +252,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "cli.tlib.resolve",
       "status": "MAPPED",
       "triggers": [
@@ -282,7 +282,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "cli.tlib.serve",
       "status": "MAPPED",
       "triggers": [
@@ -331,7 +331,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "cli.tlib.verify_hashes",
       "status": "MAPPED",
       "triggers": [
@@ -361,7 +361,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "http.get_graphql_sdl",
       "status": "MAPPED",
       "triggers": [
@@ -391,7 +391,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "http.get_health",
       "status": "MAPPED",
       "triggers": [
@@ -421,7 +421,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "http.get_v1_apps",
       "status": "MAPPED",
       "triggers": [
@@ -451,7 +451,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "http.post_graphql",
       "status": "MAPPED",
       "triggers": [
@@ -518,7 +518,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "http.post_v1_before",
       "status": "MAPPED",
       "triggers": [
@@ -585,7 +585,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "http.post_v1_before_command",
       "status": "MAPPED",
       "triggers": [
@@ -652,7 +652,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "ac41307",
+      "commit": "0e23d26",
       "action": "http.post_v1_resolve",
       "status": "MAPPED",
       "triggers": [

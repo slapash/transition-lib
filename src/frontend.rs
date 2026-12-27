@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::frontends::c_cli::CCliFrontend;
 use crate::frontends::gui_android::GuiAndroidFrontend;
-use crate::frontends::gui_desktop_ipc::GuiDesktopIpcFrontend;
+use crate::frontends::gui_desktop_ipc::{GuiDesktopIpcFrontend, GuiElectronFrontend};
 use crate::frontends::gui_gtk::GuiGtkFrontend;
 use crate::frontends::gui_qt::GuiQtFrontend;
 use crate::frontends::js_oxc::JsOxcFrontend;
@@ -57,6 +57,7 @@ impl Default for FrontendRegistry {
         reg.register(Box::new(GuiGtkFrontend));
         reg.register(Box::new(GuiQtFrontend));
         reg.register(Box::new(GuiDesktopIpcFrontend));
+        reg.register(Box::new(GuiElectronFrontend));
         reg.register(Box::new(GuiAndroidFrontend));
         reg
     }
@@ -100,12 +101,20 @@ impl FrontendRegistry {
                 })?;
                 vec![f]
             }
-            None => self
-                .frontends
-                .iter()
-                .filter(|f| f.supports(repo_root))
-                .map(Box::as_ref)
-                .collect(),
+            None => {
+                let mut matched: Vec<&dyn LanguageFrontend> = self
+                    .frontends
+                    .iter()
+                    .filter(|f| f.supports(repo_root))
+                    .map(Box::as_ref)
+                    .collect();
+                // Avoid double-lowering Electron repos when both `gui-desktop-ipc`
+                // and the dedicated `gui-electron` frontend match in auto mode.
+                if matched.iter().any(|f| f.id() == "gui-desktop-ipc") {
+                    matched.retain(|f| f.id() != "gui-electron");
+                }
+                matched
+            }
         };
 
         if selected.is_empty() {

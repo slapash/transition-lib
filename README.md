@@ -16,7 +16,7 @@ Author-extracted manifests for other applications and for Linux/Fedora OS surfac
 ## Key Properties
 
 - **Pure static extraction:** Never executes target apps or spawns external runtimes (zero Python/Node runtime dependencies; zero external subprocesses).
-- **Swappable language frontends:** 13 built-in `LanguageFrontend` plugins lowering into a single language-neutral IR (`IrProgram`), including 4 swappable native GUI frontends (`gui-gtk`, `gui-qt`, `gui-desktop-ipc`, `gui-android`) built on shared GUI primitives (`src/frontends/gui_common.rs`).
+- **Swappable language frontends:** 14 built-in `LanguageFrontend` plugins lowering into a single language-neutral IR (`IrProgram`), including 5 swappable native GUI frontends (`gui-gtk`, `gui-qt`, `gui-desktop-ipc`, `gui-electron`, `gui-android`) built on shared GUI primitives (`src/frontends/gui_common.rs`).
 - **Explicit uncertainty (no silent drops):** Unresolved guards, effects, and unmapped surfaces are emitted explicitly as `UNKNOWN_CONDITION`, `UNKNOWN_EFFECT`, and `not_mapped`.
 - **5-phase timing model:** `optimistic`, `immediate`, `deferred`, `recurring`, and `on_event`, plus `delay`, `cancellable_by`, `atomicity`, and `on_cancel`.
 - **Shift-left provenance & regression diffing:** Every manifest records FIPS 180-4 SHA-256 `source_hashes` and supports structural/security diffs (`NONE` / `INFO` / `WARN` / `HIGH`).
@@ -39,6 +39,7 @@ Run `tlib frontends` to list all registered frontends:
 | `gui-gtk` | Native GTK3/GTK4/Libadwaita GUIs (`.ui` GtkBuilder XML, `.blp` Blueprint, C/Rust/PyGObject `GActionEntry` & signals, `GFile` trash vs delete, `GSettings`, `GDBusProxy`) |
 | `gui-qt` | Native Qt5/Qt6 Widgets & QML GUIs (C++, Qt Designer `.ui`, `.qml`, PySide6/PyQt6, `QMessageBox`/`QFileDialog`, `QFile` trash vs delete, `QSettings`, `QDBusInterface`, `QThread`) |
 | `gui-desktop-ipc` | Desktop IPC GUIs — Electron (`contextBridge`/`ipcRenderer` ↔ `ipcMain`, `Menu`/`Tray`/`globalShortcut`, `dialog`/`shell`/`fs`) and Tauri (`invoke` ↔ `#[tauri::command]`) |
+| `gui-electron` | Dedicated Electron GUI frontend (`contextBridge`/`ipcRenderer` ↔ `ipcMain`/injected `ipc`, string-const channels, HOF-wrapped handlers, `Menu`/`Tray`/`globalShortcut`, `dialog`/`shell`/`fs`) |
 | `gui-android` | Native Android GUIs — Jetpack Compose (`.kt`), XML layouts (`res/layout/*.xml`), Kotlin/Java Views & `AlertDialog.Builder`, `AndroidManifest.xml` components, `SharedPreferences`/DataStore/Room, runtime permissions, Intents/Services |
 
 ### Adding a New GUI Frontend

@@ -490,3 +490,93 @@ fn main() {
     .unwrap();
     assert!(!fe.supports(&fake_rs));
 }
+
+#[test]
+fn gui_electron_frontend_resolves_injected_ipc_const_channels_and_hof_handlers() {
+    use tlib::frontends::gui_desktop_ipc::GuiElectronFrontend;
+
+    let dir = make_temp_dir("electron_upgrades");
+    let _guard = TempDirGuard(dir.clone());
+
+    fs::write(
+        dir.join("package.json"),
+        r#"{ "name": "hermes-style-electron", "dependencies": { "electron": "^35.0.0" } }"#,
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("preload.ts"),
+        r#"import { contextBridge, ipcRenderer } from 'electron';
+export const SIGNIN_REQ = 'app:signin:request';
+contextBridge.exposeInMainWorld('desktopApi', {
+  getBoot: () => ipcRenderer.invoke('app:boot:get'),
+  requestSignIn: () => ipcRenderer.send(SIGNIN_REQ),
+  connect: () => ipcRenderer.invoke('app:connect'),
+});
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("main.ts"),
+        r#"import { ipcMain, shell } from 'electron';
+export const SIGNIN_REQ = 'app:signin:request';
+
+export function wireBoot(ipc: any) {
+  ipc.handle('app:boot:get', async () => ({ ok: true }));
+}
+
+export function wireSignIn(deps: { ipc: any }) {
+  deps.ipc.on(SIGNIN_REQ, () => {
+    shell.trashItem('/tmp/old-session');
+  });
+}
+
+function withSentinel<T>(fn: T): T { return fn; }
+ipcMain.handle('app:connect', withSentinel(async () => {
+  shell.trashItem('/tmp/cache');
+}));
+"#,
+    )
+    .unwrap();
+
+    let fe = GuiElectronFrontend;
+    assert_eq!(fe.id(), "gui-electron");
+    assert!(fe.supports(&dir));
+
+    let reg = FrontendRegistry::default();
+    assert!(reg.list_ids().contains(&"gui-electron"));
+
+    let lib = extract_repo_with_registry(&reg, &dir, Some("gui-electron"), Some("hermes-style"))
+        .expect("extract with gui-electron");
+
+    assert_eq!(lib.frontends, vec!["gui-electron".to_string()]);
+    assert!(
+        lib.not_mapped.is_empty(),
+        "expected 0 not_mapped surfaces, got: {:?}",
+        lib.not_mapped
+    );
+
+    let boot = find_action(&lib, "ui.ipc.app_boot_get");
+    assert_eq!(boot.unknown_count, 0);
+
+    let signin = find_action(&lib, "ui.ipc.app_signin_request");
+    assert!(
+        signin
+            .branches
+            .iter()
+            .flat_map(|b| &b.effects)
+            .any(|e| e.op == EffectOp::Update && e.target.contains("trash")),
+        "expected trash effect from deps.ipc.on(SIGNIN_REQ, ...)"
+    );
+
+    let connect = find_action(&lib, "ui.ipc.app_connect");
+    assert!(
+        connect
+            .branches
+            .iter()
+            .flat_map(|b| &b.effects)
+            .any(|e| e.op == EffectOp::Update && e.target.contains("trash")),
+        "expected trash effect from HOF-wrapped ipcMain.handle"
+    );
+}
