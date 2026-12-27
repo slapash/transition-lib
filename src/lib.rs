@@ -1,6 +1,7 @@
 //! Transition Library — pure static `code -> IR -> DSL` compiler with swappable language frontends.
 
 pub mod adapters;
+pub mod audit;
 pub mod cli_bind;
 pub mod compose;
 pub mod diff;

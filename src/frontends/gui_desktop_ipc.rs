@@ -715,10 +715,82 @@ struct JsFileAliases {
     window_vars: BTreeSet<String>,
     electron_ns: BTreeSet<String>,
     str_consts: BTreeMap<String, String>,
+    module_state_vars: BTreeSet<String>,
+    imported_funcs: BTreeMap<String, (String, String)>,
+    imported_ns: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+struct ElectronExportIndex {
+    exported_consts: BTreeMap<(String, String), String>,
+    exported_funcs: BTreeMap<(String, String), Vec<IrStmt>>,
+}
+
+fn resolve_relative_module(
+    from_rel: &str,
+    spec: &str,
+    known_files: &BTreeSet<String>,
+) -> Option<String> {
+    if !spec.starts_with("./") && !spec.starts_with("../") {
+        return None;
+    }
+    let parent = Path::new(from_rel).parent().unwrap_or_else(|| Path::new(""));
+    let joined = parent.join(spec);
+    let mut parts: Vec<String> = Vec::new();
+    for comp in joined.components() {
+        match comp {
+            std::path::Component::Normal(s) => parts.push(s.to_string_lossy().to_string()),
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            _ => {}
+        }
+    }
+    let base = parts.join("/");
+    if known_files.contains(&base) {
+        return Some(base);
+    }
+    let stem = base
+        .strip_suffix(".js")
+        .or_else(|| base.strip_suffix(".mjs"))
+        .or_else(|| base.strip_suffix(".cjs"))
+        .unwrap_or(&base);
+    for ext in ["ts", "tsx", "js", "jsx", "mjs", "cjs"] {
+        let cand = format!("{stem}.{ext}");
+        if known_files.contains(&cand) {
+            return Some(cand);
+        }
+    }
+    for idx in ["index.ts", "index.tsx", "index.js", "index.mjs"] {
+        let cand = format!("{stem}/{idx}");
+        if known_files.contains(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn module_state_stem(rel_file: &str) -> String {
+    let stem = Path::new(rel_file)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "mod".into());
+    sanitize_action_segment(&stem)
 }
 
 impl JsFileAliases {
     fn from_program(prog: &Program<'_>) -> Self {
+        let empty_idx = ElectronExportIndex::default();
+        let empty_files = BTreeSet::new();
+        Self::from_program_with_exports(prog, "", &empty_idx, &empty_files)
+    }
+
+    fn from_program_with_exports(
+        prog: &Program<'_>,
+        rel_file: &str,
+        exports: &ElectronExportIndex,
+        known_files: &BTreeSet<String>,
+    ) -> Self {
         let mut a = Self::default();
         // Always include canonical Electron / Node module names so bare idioms work.
         a.ipc_main_names.insert("ipcMain".into());
@@ -746,6 +818,7 @@ impl JsFileAliases {
             match stmt {
                 Statement::ImportDeclaration(imp) => {
                     let src = imp.source.value.as_str();
+                    let resolved_mod = resolve_relative_module(rel_file, src, known_files);
                     if let Some(specs) = &imp.specifiers {
                         for spec in specs {
                             match spec {
@@ -753,12 +826,35 @@ impl JsFileAliases {
                                     let imported = s.imported.name().as_str();
                                     let local = s.local.name.as_str();
                                     a.register_named_import(src, imported, local);
+                                    if let Some(target_file) = &resolved_mod {
+                                        if let Some(val) = exports
+                                            .exported_consts
+                                            .get(&(target_file.clone(), imported.to_string()))
+                                        {
+                                            a.str_consts.insert(local.to_string(), val.clone());
+                                        }
+                                        a.imported_funcs.insert(
+                                            local.to_string(),
+                                            (target_file.clone(), imported.to_string()),
+                                        );
+                                    }
                                 }
                                 oxc_ast::ast::ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
-                                    a.register_default_import(src, s.local.name.as_str());
+                                    let local = s.local.name.as_str();
+                                    a.register_default_import(src, local);
+                                    if let Some(target_file) = &resolved_mod {
+                                        a.imported_funcs.insert(
+                                            local.to_string(),
+                                            (target_file.clone(), "default".to_string()),
+                                        );
+                                    }
                                 }
                                 oxc_ast::ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
-                                    a.register_default_import(src, s.local.name.as_str());
+                                    let local = s.local.name.as_str();
+                                    a.register_default_import(src, local);
+                                    if let Some(target_file) = &resolved_mod {
+                                        a.imported_ns.insert(local.to_string(), target_file.clone());
+                                    }
                                 }
                             }
                         }
@@ -818,7 +914,16 @@ impl JsFileAliases {
     }
 
     fn scan_var_decl(&mut self, vd: &VariableDeclaration<'_>) {
+        let is_let_or_var = matches!(
+            vd.kind,
+            oxc_ast::ast::VariableDeclarationKind::Let | oxc_ast::ast::VariableDeclarationKind::Var
+        );
         for decl in &vd.declarations {
+            if is_let_or_var
+                && let BindingPattern::BindingIdentifier(id) = &decl.id
+            {
+                self.module_state_vars.insert(id.name.as_str().to_string());
+            }
             let Some(init) = &decl.init else { continue };
             let init_u = unwrap_parens_and_await(init);
             if let Some(mod_name) = require_module_name(init_u) {
@@ -845,6 +950,9 @@ impl JsFileAliases {
                         }
                         Some("Store") => {
                             self.store_vars.insert(id.name.as_str().into());
+                        }
+                        Some("Map" | "Set" | "WeakMap" | "WeakSet") => {
+                            self.module_state_vars.insert(id.name.as_str().into());
                         }
                         _ => {}
                     }
@@ -924,6 +1032,117 @@ fn static_string_expr(expr: &Expression<'_>) -> Option<String> {
 
 fn lower_electron_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), String> {
     let files = collect_gui_files(repo_root, JS_EXTENSIONS);
+    let known_files: BTreeSet<String> = files.iter().map(|p| rel_path(repo_root, p)).collect();
+
+    // Pass 1: build repo-wide export index (exported string constants + lowered function summaries).
+    let mut export_index = ElectronExportIndex::default();
+    let empty_index = ElectronExportIndex::default();
+    for path in &files {
+        let Ok(src) = fs::read_to_string(path) else {
+            continue;
+        };
+        let rel = rel_path(repo_root, path);
+        let lines = LineIndex::new(rel.clone(), src);
+        let alloc = Allocator::default();
+        let prog = parse_js_or_ts(&alloc, path, &lines.source);
+        let aliases = JsFileAliases::from_program(&prog);
+        let funcs = index_all_js_functions(&prog);
+        let lowerer = ElectronBodyLowerer {
+            lines: &lines,
+            aliases: &aliases,
+            funcs: &funcs,
+            exports: &empty_index,
+        };
+
+        for stmt in &prog.body {
+            match stmt {
+                Statement::ExportNamedDeclaration(exp) => {
+                    if let Some(decl) = &exp.declaration {
+                        match decl {
+                            oxc_ast::ast::Declaration::VariableDeclaration(vd) => {
+                                for d in &vd.declarations {
+                                    let BindingPattern::BindingIdentifier(id) = &d.id else {
+                                        continue;
+                                    };
+                                    let Some(init) = &d.init else { continue };
+                                    let init_u = unwrap_parens_and_await(init);
+                                    if let Some(s) = static_string_expr(init_u) {
+                                        export_index
+                                            .exported_consts
+                                            .insert((rel.clone(), id.name.as_str().to_string()), s);
+                                    } else {
+                                        let body_opt = match init_u {
+                                            Expression::ArrowFunctionExpression(f) => Some(f.body.as_ref()),
+                                            Expression::FunctionExpression(f) => f.body.as_deref(),
+                                            _ => None,
+                                        };
+                                        if let Some(body) = body_opt {
+                                            let mut visited = BTreeSet::new();
+                                            visited.insert(id.name.as_str().to_string());
+                                            let mut dialogs = Vec::new();
+                                            let mut stmts = lowerer.lower_stmts(
+                                                &body.statements,
+                                                0,
+                                                &mut visited,
+                                                &mut dialogs,
+                                            );
+                                            flush_pending_dialogs(&mut dialogs, &mut stmts);
+                                            if !stmts.is_empty() {
+                                                export_index.exported_funcs.insert(
+                                                    (rel.clone(), id.name.as_str().to_string()),
+                                                    stmts,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            oxc_ast::ast::Declaration::FunctionDeclaration(f) => {
+                                if let (Some(id), Some(body)) = (&f.id, &f.body) {
+                                    let mut visited = BTreeSet::new();
+                                    visited.insert(id.name.as_str().to_string());
+                                    let mut dialogs = Vec::new();
+                                    let mut stmts = lowerer.lower_stmts(
+                                        &body.statements,
+                                        0,
+                                        &mut visited,
+                                        &mut dialogs,
+                                    );
+                                    flush_pending_dialogs(&mut dialogs, &mut stmts);
+                                    if !stmts.is_empty() {
+                                        export_index.exported_funcs.insert(
+                                            (rel.clone(), id.name.as_str().to_string()),
+                                            stmts,
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Statement::ExportDefaultDeclaration(exp) => {
+                    if let oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(f) =
+                        &exp.declaration
+                        && let Some(body) = &f.body
+                    {
+                        let mut visited = BTreeSet::new();
+                        let mut dialogs = Vec::new();
+                        let mut stmts =
+                            lowerer.lower_stmts(&body.statements, 0, &mut visited, &mut dialogs);
+                        flush_pending_dialogs(&mut dialogs, &mut stmts);
+                        if !stmts.is_empty() {
+                            export_index
+                                .exported_funcs
+                                .insert((rel.clone(), "default".to_string()), stmts);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     let mut collector = ElectronCollector::default();
 
     for path in files {
@@ -934,7 +1153,8 @@ fn lower_electron_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), Strin
         let lines = LineIndex::new(rel.clone(), src);
         let alloc = Allocator::default();
         let prog = parse_js_or_ts(&alloc, &path, &lines.source);
-        let aliases = JsFileAliases::from_program(&prog);
+        let aliases =
+            JsFileAliases::from_program_with_exports(&prog, &rel, &export_index, &known_files);
         let funcs = index_all_js_functions(&prog);
 
         if collector.primary_source.is_none()
@@ -948,6 +1168,7 @@ fn lower_electron_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), Strin
             lines: &lines,
             aliases: &aliases,
             funcs: &funcs,
+            exports: &export_index,
             claimed_ipc_spans: &mut claimed_ipc_spans,
             collector: &mut collector,
         };
@@ -1152,13 +1373,35 @@ fn index_fn_stmts<'a>(stmts: &'a [Statement<'a>], map: &mut BTreeMap<String, &'a
                     }
                 }
             }
-            Statement::ExportNamedDeclaration(e) => {
-                if let Some(oxc_ast::ast::Declaration::FunctionDeclaration(f)) = &e.declaration {
+            Statement::ExportNamedDeclaration(e) => match &e.declaration {
+                Some(oxc_ast::ast::Declaration::FunctionDeclaration(f)) => {
                     if let (Some(id), Some(body)) = (&f.id, &f.body) {
                         map.entry(id.name.as_str().to_string()).or_insert(body.as_ref());
                     }
                 }
-            }
+                Some(oxc_ast::ast::Declaration::VariableDeclaration(vd)) => {
+                    for decl in &vd.declarations {
+                        if let BindingPattern::BindingIdentifier(id) = &decl.id
+                            && let Some(init) = &decl.init
+                        {
+                            match unwrap_parens_and_await(init) {
+                                Expression::FunctionExpression(f) => {
+                                    if let Some(body) = &f.body {
+                                        map.entry(id.name.as_str().to_string())
+                                            .or_insert(body.as_ref());
+                                    }
+                                }
+                                Expression::ArrowFunctionExpression(f) => {
+                                    map.entry(id.name.as_str().to_string())
+                                        .or_insert(f.body.as_ref());
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            },
             Statement::ExportDefaultDeclaration(e) => {
                 if let oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(f) =
                     &e.declaration
@@ -1177,6 +1420,7 @@ struct ElectronFileCtx<'a, 'c> {
     lines: &'a LineIndex,
     aliases: &'a JsFileAliases,
     funcs: &'a BTreeMap<String, &'a FunctionBody<'a>>,
+    exports: &'a ElectronExportIndex,
     claimed_ipc_spans: &'c mut BTreeSet<u32>,
     collector: &'c mut ElectronCollector,
 }
@@ -1705,6 +1949,7 @@ impl<'a, 'c> ElectronFileCtx<'a, 'c> {
             lines: self.lines,
             aliases: self.aliases,
             funcs: self.funcs,
+            exports: self.exports,
         };
         match unwrap_parens_and_await(expr) {
             Expression::ArrowFunctionExpression(f) => {
@@ -1787,6 +2032,7 @@ struct ElectronBodyLowerer<'a> {
     lines: &'a LineIndex,
     aliases: &'a JsFileAliases,
     funcs: &'a BTreeMap<String, &'a FunctionBody<'a>>,
+    exports: &'a ElectronExportIndex,
 }
 
 impl<'a> ElectronBodyLowerer<'a> {
@@ -2122,6 +2368,23 @@ impl<'a> ElectronBodyLowerer<'a> {
                 }
             }
             Expression::AssignmentExpression(a) => {
+                if let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left {
+                    let var = id.name.as_str();
+                    if self.aliases.module_state_vars.contains(var) {
+                        let ev = self.lines.ev(a.span);
+                        let stem = module_state_stem(&self.lines.rel_path);
+                        out.push(IrStmt::Emit(Effect {
+                            op: EffectOp::StateChange,
+                            target: format!("state:{stem}:{var}"),
+                            reversible: Reversibility::Yes,
+                            timing: crate::schema::Timing::immediate(),
+                            evidence: vec![ev],
+                            scope: Scope::Session,
+                            detail: Some(format!("write {var}")),
+                            expires: None,
+                        }));
+                    }
+                }
                 self.lower_expr(&a.right, depth, visited, dialogs, out);
             }
             _ => {}
@@ -2353,6 +2616,26 @@ impl<'a> ElectronBodyLowerer<'a> {
             }
         }
 
+        // 6b. Top-level shared Map/Set mutations (e.g. `beforeOnboarding.set/delete/clear`)
+        if let Some(m) = call.callee.as_member_expression()
+            && let Some(prop) = m.static_property_name()
+            && matches!(prop, "set" | "delete" | "clear" | "add")
+            && let Some(obj_name) = ident_name(unwrap_parens_and_await(m.object()))
+            && self.aliases.module_state_vars.contains(obj_name)
+        {
+            let stem = module_state_stem(&self.lines.rel_path);
+            out.push(IrStmt::Emit(Effect {
+                op: EffectOp::StateChange,
+                target: format!("state:{stem}:{obj_name}"),
+                reversible: Reversibility::Yes,
+                timing: crate::schema::Timing::immediate(),
+                evidence: vec![ev.clone()],
+                scope: Scope::Session,
+                detail: Some(format!("{obj_name}.{prop}()")),
+                expires: None,
+            }));
+        }
+
         // 7. 1-hop (up to MAX_INLINE_DEPTH) local helper function inlining
         if depth < MAX_INLINE_DEPTH
             && let Some(callee_name) = ident_name(&call.callee)
@@ -2365,6 +2648,33 @@ impl<'a> ElectronBodyLowerer<'a> {
             out.extend(inner);
             visited.remove(callee_name);
             return;
+        }
+
+        // 7b. Cross-file imported helper function inlining
+        if depth < MAX_INLINE_DEPTH {
+            let target_key = if let Some(callee_name) = ident_name(&call.callee) {
+                self.aliases.imported_funcs.get(callee_name).cloned()
+            } else if let Some(m) = call.callee.as_member_expression()
+                && let Some(prop) = m.static_property_name()
+                && let Some(ns) = ident_name(unwrap_parens_and_await(m.object()))
+            {
+                self.aliases
+                    .imported_ns
+                    .get(ns)
+                    .map(|file| (file.clone(), prop.to_string()))
+            } else {
+                None
+            };
+            if let Some(key) = target_key
+                && let Some(summary) = self.exports.exported_funcs.get(&key)
+            {
+                let visit_tag = format!("{}::{}", key.0, key.1);
+                if visited.insert(visit_tag.clone()) {
+                    out.extend(summary.clone());
+                    visited.remove(&visit_tag);
+                    return;
+                }
+            }
         }
 
         // Recurse into arguments (e.g. callbacks passed to `.then(...)`)

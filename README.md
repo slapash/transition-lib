@@ -127,9 +127,11 @@ cargo run -- extract \
   --out manifests/tlib.transitions.json
 ```
 
-Verify provenance hashes or diff two manifests:
+Verify provenance hashes, audit transitions (text/JSON/SARIF 2.1.0), or diff two manifests:
 
 ```bash
+cargo run -- audit --repo /path/to/repo --format text
+cargo run -- audit --repo /path/to/repo --format sarif --fail-on high --out audit.sarif
 cargo run -- verify-hashes --repo /path/to/repo --manifest manifests/my-app.transitions.json
 cargo run -- diff --old manifests/my-app-v1.transitions.json --new manifests/my-app-v2.transitions.json
 ```

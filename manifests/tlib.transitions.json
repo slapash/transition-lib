@@ -1,28 +1,108 @@
 {
   "dsl_version": "0.1",
   "app": "tlib",
-  "commit": "0e23d26",
+  "commit": "a3b418d",
   "frontends": [
     "rust"
   ],
   "summary": {
-    "total_entry_points": 16,
-    "total_actions": 16,
-    "mapped_actions": 16,
+    "total_entry_points": 17,
+    "total_actions": 17,
+    "mapped_actions": 17,
     "partial_actions": 0,
     "not_mapped_surfaces": 0,
-    "actions_with_irreversible_effects": 1,
+    "actions_with_irreversible_effects": 2,
     "total_unknowns": 0
   },
   "source_hashes": {
-    "src/main.rs": "85f15a8dd92a580e685d7d0ae1856d3a06e096d4faa3fc644d56ce51dae5909f",
+    "src/main.rs": "813f097488fd76cc34e042715f231413eb1822a1d853ec81d7a156e64124ae5d",
     "src/serve.rs": "62170baf31f32e390522aa985bbd38283227582f667f44d3a7933f488e8e5caa"
   },
   "actions": [
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
+      "action": "cli.tlib.audit",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "tlib audit",
+          "event": "exec",
+          "evidence": [
+            "src/main.rs:192"
+          ],
+          "role": "cli_subcommand",
+          "label": "Run deterministic static security, atomicity, IPC, and shared-state audit",
+          "context": "src/main.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "created",
+          "guards": [
+            {
+              "predicate": "cli.arg_provided",
+              "value": true,
+              "evidence": "src/main.rs:418",
+              "raw_expr": "--out <path> provided"
+            }
+          ],
+          "effects": [
+            {
+              "op": "CREATE",
+              "target": "fs:<parent_dir>",
+              "reversible": "yes",
+              "timing": {
+                "when": "immediate"
+              },
+              "evidence": [
+                "src/main.rs:422"
+              ],
+              "scope": "single",
+              "detail": "create parent directories via std::fs::create_dir_all"
+            },
+            {
+              "op": "UPDATE",
+              "target": "fs:<out_path>",
+              "reversible": "no",
+              "timing": {
+                "when": "immediate"
+              },
+              "evidence": [
+                "src/main.rs:424"
+              ],
+              "scope": "single",
+              "detail": "write/overwrite file via std::fs::write (no overwrite prompt)"
+            }
+          ],
+          "outcome": "mutated",
+          "evidence": [
+            "src/main.rs:424"
+          ]
+        },
+        {
+          "id": "noop",
+          "guards": [
+            {
+              "predicate": "cli.arg_provided",
+              "value": false,
+              "evidence": "src/main.rs:418",
+              "raw_expr": "--out omitted (stdout only)"
+            }
+          ],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "tlib",
+      "commit": "a3b418d",
       "action": "cli.tlib.before",
       "status": "MAPPED",
       "triggers": [
@@ -31,7 +111,7 @@
           "selector": "tlib before",
           "event": "exec",
           "evidence": [
-            "src/main.rs:77"
+            "src/main.rs:104"
           ],
           "role": "cli_subcommand",
           "label": "Query `before(action, given)` against a repo or a directory of `*.transitions.json` manifests",
@@ -52,7 +132,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "cli.tlib.before_cmd",
       "status": "MAPPED",
       "triggers": [
@@ -61,7 +141,7 @@
           "selector": "tlib before_cmd",
           "event": "exec",
           "evidence": [
-            "src/main.rs:118"
+            "src/main.rs:145"
           ],
           "role": "cli_subcommand",
           "label": "Parse a concrete CLI command (e.g. `ffmpeg -y -i in.mp4 out.mp4`) and predict its transition",
@@ -82,7 +162,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "cli.tlib.diff",
       "status": "MAPPED",
       "triggers": [
@@ -91,7 +171,7 @@
           "selector": "tlib diff",
           "event": "exec",
           "evidence": [
-            "src/main.rs:131"
+            "src/main.rs:158"
           ],
           "role": "cli_subcommand",
           "label": "Diff two versioned `*.transitions.json` manifests for security/behavior regressions",
@@ -112,7 +192,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "cli.tlib.extract",
       "status": "MAPPED",
       "triggers": [
@@ -121,7 +201,7 @@
           "selector": "tlib extract",
           "event": "exec",
           "evidence": [
-            "src/main.rs:59"
+            "src/main.rs:86"
           ],
           "role": "cli_subcommand",
           "label": "Statically extract ALL actions in a repo/directory (or one action via --handler)",
@@ -135,7 +215,7 @@
             {
               "predicate": "cli.arg_provided",
               "value": true,
-              "evidence": "src/main.rs:210",
+              "evidence": "src/main.rs:259",
               "raw_expr": "--out <path> provided"
             }
           ],
@@ -148,7 +228,7 @@
                 "when": "immediate"
               },
               "evidence": [
-                "src/main.rs:212"
+                "src/main.rs:261"
               ],
               "scope": "single",
               "detail": "create parent directories via std::fs::create_dir_all"
@@ -161,7 +241,7 @@
                 "when": "immediate"
               },
               "evidence": [
-                "src/main.rs:214"
+                "src/main.rs:263"
               ],
               "scope": "single",
               "detail": "write/overwrite file via std::fs::write (no overwrite prompt)"
@@ -169,7 +249,7 @@
           ],
           "outcome": "mutated",
           "evidence": [
-            "src/main.rs:214"
+            "src/main.rs:263"
           ]
         },
         {
@@ -178,7 +258,7 @@
             {
               "predicate": "cli.arg_provided",
               "value": false,
-              "evidence": "src/main.rs:210",
+              "evidence": "src/main.rs:259",
               "raw_expr": "--out omitted (stdout only)"
             }
           ],
@@ -192,7 +272,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "cli.tlib.frontends",
       "status": "MAPPED",
       "triggers": [
@@ -201,7 +281,7 @@
           "selector": "tlib frontends",
           "event": "exec",
           "evidence": [
-            "src/main.rs:165"
+            "src/main.rs:214"
           ],
           "role": "cli_subcommand",
           "label": "List registered swappable language frontends",
@@ -222,7 +302,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "cli.tlib.graphql",
       "status": "MAPPED",
       "triggers": [
@@ -231,7 +311,7 @@
           "selector": "tlib graphql",
           "event": "exec",
           "evidence": [
-            "src/main.rs:149"
+            "src/main.rs:176"
           ],
           "role": "cli_subcommand",
           "label": "Execute a GraphQL query against a directory of `*.transitions.json` manifests",
@@ -252,7 +332,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "cli.tlib.resolve",
       "status": "MAPPED",
       "triggers": [
@@ -261,7 +341,7 @@
           "selector": "tlib resolve",
           "event": "exec",
           "evidence": [
-            "src/main.rs:105"
+            "src/main.rs:132"
           ],
           "role": "cli_subcommand",
           "label": "Resolve a UI selector/label, CLI command, MCP tool, or D-Bus name to action IDs",
@@ -282,7 +362,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "cli.tlib.serve",
       "status": "MAPPED",
       "triggers": [
@@ -291,7 +371,7 @@
           "selector": "tlib serve",
           "event": "exec",
           "evidence": [
-            "src/main.rs:158"
+            "src/main.rs:185"
           ],
           "role": "cli_subcommand",
           "label": "Run the HTTP/JSON + GraphQL queryable transition service over `*.transitions.json` manifests",
@@ -313,7 +393,7 @@
                 "cancellable_by": "proc:signal/SIGTERM"
               },
               "evidence": [
-                "src/main.rs:347",
+                "src/main.rs:442",
                 "src/serve.rs:118"
               ],
               "scope": "global",
@@ -322,7 +402,7 @@
           ],
           "outcome": "mutated",
           "evidence": [
-            "src/main.rs:347"
+            "src/main.rs:442"
           ]
         }
       ],
@@ -331,7 +411,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "cli.tlib.verify_hashes",
       "status": "MAPPED",
       "triggers": [
@@ -340,7 +420,7 @@
           "selector": "tlib verify_hashes",
           "event": "exec",
           "evidence": [
-            "src/main.rs:140"
+            "src/main.rs:167"
           ],
           "role": "cli_subcommand",
           "label": "Verify SHA-256 source-file provenance hashes recorded in a `*.transitions.json` manifest",
@@ -361,7 +441,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "http.get_graphql_sdl",
       "status": "MAPPED",
       "triggers": [
@@ -391,7 +471,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "http.get_health",
       "status": "MAPPED",
       "triggers": [
@@ -421,7 +501,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "http.get_v1_apps",
       "status": "MAPPED",
       "triggers": [
@@ -451,7 +531,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "http.post_graphql",
       "status": "MAPPED",
       "triggers": [
@@ -518,7 +598,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "http.post_v1_before",
       "status": "MAPPED",
       "triggers": [
@@ -585,7 +665,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "http.post_v1_before_command",
       "status": "MAPPED",
       "triggers": [
@@ -652,7 +732,7 @@
     {
       "dsl_version": "0.1",
       "app": "tlib",
-      "commit": "0e23d26",
+      "commit": "a3b418d",
       "action": "http.post_v1_resolve",
       "status": "MAPPED",
       "triggers": [

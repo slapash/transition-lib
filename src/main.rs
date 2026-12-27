@@ -6,6 +6,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::Value;
 
+use tlib::audit::{AuditSeverity, audit_library, format_audit_sarif, format_audit_text};
 use tlib::cli_bind::before_command;
 use tlib::compose::{BeforeRequest, ServiceIndex, project_fields};
 use tlib::diff::diff_libraries;
@@ -28,6 +29,32 @@ struct Cli {
 enum OutputFormat {
     Yaml,
     Json,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AuditFormat {
+    Text,
+    Json,
+    Sarif,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SeverityArg {
+    Critical,
+    High,
+    Medium,
+    Low,
+}
+
+impl From<SeverityArg> for AuditSeverity {
+    fn from(s: SeverityArg) -> Self {
+        match s {
+            SeverityArg::Critical => AuditSeverity::Critical,
+            SeverityArg::High => AuditSeverity::High,
+            SeverityArg::Medium => AuditSeverity::Medium,
+            SeverityArg::Low => AuditSeverity::Low,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -160,6 +187,28 @@ enum Command {
         dir: PathBuf,
         #[arg(long, default_value = "127.0.0.1:8787")]
         bind: String,
+    },
+    /// Run deterministic static security, atomicity, IPC, and shared-state audit
+    Audit {
+        /// Extract and audit a repo on the fly (mutually exclusive with --manifest)
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Audit a pre-extracted `*.transitions.json` manifest
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Optional logical app name override (when --repo is used)
+        #[arg(long)]
+        app: Option<String>,
+        /// Optional explicit language frontend ID (when --repo is used)
+        #[arg(long)]
+        frontend: Option<String>,
+        #[arg(long, value_enum, default_value_t = AuditFormat::Text)]
+        format: AuditFormat,
+        /// Exit with code 2 if any finding meets or exceeds this severity
+        #[arg(long, value_enum)]
+        fail_on: Option<SeverityArg>,
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// List registered swappable language frontends
     Frontends,
@@ -336,6 +385,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let res = execute_graphql(&index, &query, vars.as_ref());
             println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Command::Audit {
+            repo,
+            manifest,
+            app,
+            frontend,
+            format,
+            fail_on,
+            out,
+        } => {
+            let lib: TransitionLibrary = match (repo, manifest) {
+                (Some(r), None) => extract_repo_with_registry(
+                    &registry,
+                    &r,
+                    frontend.as_deref(),
+                    app.as_deref(),
+                )?,
+                (None, Some(m)) => serde_json::from_str(&fs::read_to_string(&m)?)?,
+                _ => {
+                    return Err("audit requires exactly one of --repo or --manifest".into());
+                }
+            };
+            let report = audit_library(&lib);
+            let rendered = match format {
+                AuditFormat::Text => format_audit_text(&report),
+                AuditFormat::Json => serde_json::to_string_pretty(&report)? + "\n",
+                AuditFormat::Sarif => {
+                    serde_json::to_string_pretty(&format_audit_sarif(&report))? + "\n"
+                }
+            };
+            if let Some(out_path) = out {
+                if let Some(parent) = out_path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(out_path, rendered)?;
+            } else {
+                print!("{rendered}");
+            }
+            if let Some(threshold) = fail_on {
+                let min_sev: AuditSeverity = threshold.into();
+                if report.findings.iter().any(|f| f.severity >= min_sev) {
+                    std::process::exit(2);
+                }
+            }
         }
         Command::Serve { dir, bind } => {
             let mut index = ServiceIndex::new();
