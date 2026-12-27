@@ -1,28 +1,28 @@
 {
   "dsl_version": "0.1",
   "app": "trans-state",
-  "commit": "a74a3e0",
+  "commit": "eb7d9be",
   "frontends": [
     "rust"
   ],
   "summary": {
-    "total_entry_points": 17,
-    "total_actions": 17,
-    "mapped_actions": 17,
+    "total_entry_points": 18,
+    "total_actions": 18,
+    "mapped_actions": 18,
     "partial_actions": 0,
     "not_mapped_surfaces": 0,
     "actions_with_irreversible_effects": 2,
     "total_unknowns": 0
   },
   "source_hashes": {
-    "src/main.rs": "0c60f69abee6781a02b6db7ba974e264f09fe5f1dec6794332b62684da554c03",
+    "src/main.rs": "8b67eb77918707eae7872d066c8955d9c64bd482412ef7bf46ce285db8ac6e71",
     "src/serve.rs": "93189927f72eae141fcddb9d9cd77936ab55657a4024015f1724b2f16b7ee56a"
   },
   "actions": [
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "cli.trans-state.audit",
       "status": "MAPPED",
       "triggers": [
@@ -31,7 +31,7 @@
           "selector": "trans-state audit",
           "event": "exec",
           "evidence": [
-            "src/main.rs:192"
+            "src/main.rs:202"
           ],
           "role": "cli_subcommand",
           "label": "Run deterministic static security, atomicity, IPC, and shared-state audit",
@@ -45,7 +45,7 @@
             {
               "predicate": "cli.arg_provided",
               "value": true,
-              "evidence": "src/main.rs:418",
+              "evidence": "src/main.rs:447",
               "raw_expr": "--out <path> provided"
             }
           ],
@@ -58,7 +58,7 @@
                 "when": "immediate"
               },
               "evidence": [
-                "src/main.rs:422"
+                "src/main.rs:451"
               ],
               "scope": "single",
               "detail": "create parent directories via std::fs::create_dir_all"
@@ -71,7 +71,7 @@
                 "when": "immediate"
               },
               "evidence": [
-                "src/main.rs:424"
+                "src/main.rs:453"
               ],
               "scope": "single",
               "detail": "write/overwrite file via std::fs::write (no overwrite prompt)"
@@ -79,7 +79,7 @@
           ],
           "outcome": "mutated",
           "evidence": [
-            "src/main.rs:424"
+            "src/main.rs:453"
           ]
         },
         {
@@ -88,7 +88,7 @@
             {
               "predicate": "cli.arg_provided",
               "value": false,
-              "evidence": "src/main.rs:418",
+              "evidence": "src/main.rs:447",
               "raw_expr": "--out omitted (stdout only)"
             }
           ],
@@ -102,7 +102,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "cli.trans-state.before",
       "status": "MAPPED",
       "triggers": [
@@ -111,7 +111,7 @@
           "selector": "trans-state before",
           "event": "exec",
           "evidence": [
-            "src/main.rs:104"
+            "src/main.rs:114"
           ],
           "role": "cli_subcommand",
           "label": "Query `before(action, given)` against a repo or a directory of `*.transitions.json` manifests",
@@ -132,7 +132,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "cli.trans-state.before_cmd",
       "status": "MAPPED",
       "triggers": [
@@ -141,7 +141,7 @@
           "selector": "trans-state before_cmd",
           "event": "exec",
           "evidence": [
-            "src/main.rs:145"
+            "src/main.rs:155"
           ],
           "role": "cli_subcommand",
           "label": "Parse a concrete CLI command (e.g. `ffmpeg -y -i in.mp4 out.mp4`) and predict its transition",
@@ -162,7 +162,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "cli.trans-state.diff",
       "status": "MAPPED",
       "triggers": [
@@ -171,7 +171,7 @@
           "selector": "trans-state diff",
           "event": "exec",
           "evidence": [
-            "src/main.rs:158"
+            "src/main.rs:168"
           ],
           "role": "cli_subcommand",
           "label": "Diff two versioned `*.transitions.json` manifests for security/behavior regressions",
@@ -192,7 +192,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "cli.trans-state.extract",
       "status": "MAPPED",
       "triggers": [
@@ -201,7 +201,7 @@
           "selector": "trans-state extract",
           "event": "exec",
           "evidence": [
-            "src/main.rs:86"
+            "src/main.rs:96"
           ],
           "role": "cli_subcommand",
           "label": "Statically extract ALL actions in a repo/directory (or one action via --handler)",
@@ -215,7 +215,7 @@
             {
               "predicate": "cli.arg_provided",
               "value": true,
-              "evidence": "src/main.rs:259",
+              "evidence": "src/main.rs:288",
               "raw_expr": "--out <path> provided"
             }
           ],
@@ -228,7 +228,7 @@
                 "when": "immediate"
               },
               "evidence": [
-                "src/main.rs:261"
+                "src/main.rs:290"
               ],
               "scope": "single",
               "detail": "create parent directories via std::fs::create_dir_all"
@@ -241,7 +241,7 @@
                 "when": "immediate"
               },
               "evidence": [
-                "src/main.rs:263"
+                "src/main.rs:292"
               ],
               "scope": "single",
               "detail": "write/overwrite file via std::fs::write (no overwrite prompt)"
@@ -249,7 +249,7 @@
           ],
           "outcome": "mutated",
           "evidence": [
-            "src/main.rs:263"
+            "src/main.rs:292"
           ]
         },
         {
@@ -258,7 +258,7 @@
             {
               "predicate": "cli.arg_provided",
               "value": false,
-              "evidence": "src/main.rs:259",
+              "evidence": "src/main.rs:288",
               "raw_expr": "--out omitted (stdout only)"
             }
           ],
@@ -272,7 +272,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "cli.trans-state.frontends",
       "status": "MAPPED",
       "triggers": [
@@ -281,7 +281,7 @@
           "selector": "trans-state frontends",
           "event": "exec",
           "evidence": [
-            "src/main.rs:214"
+            "src/main.rs:243"
           ],
           "role": "cli_subcommand",
           "label": "List registered swappable language frontends",
@@ -302,7 +302,37 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
+      "action": "cli.trans-state.graph",
+      "status": "MAPPED",
+      "triggers": [
+        {
+          "surface": "cli",
+          "selector": "trans-state graph",
+          "event": "exec",
+          "evidence": [
+            "src/main.rs:224"
+          ],
+          "role": "cli_subcommand",
+          "label": "Export the Action <-> State transition graph, Spaghetti Score, and refactor suggestions",
+          "context": "src/main.rs"
+        }
+      ],
+      "branches": [
+        {
+          "id": "noop",
+          "guards": [],
+          "effects": [],
+          "outcome": "noop",
+          "evidence": []
+        }
+      ],
+      "unknown_count": 0
+    },
+    {
+      "dsl_version": "0.1",
+      "app": "trans-state",
+      "commit": "eb7d9be",
       "action": "cli.trans-state.graphql",
       "status": "MAPPED",
       "triggers": [
@@ -311,7 +341,7 @@
           "selector": "trans-state graphql",
           "event": "exec",
           "evidence": [
-            "src/main.rs:176"
+            "src/main.rs:186"
           ],
           "role": "cli_subcommand",
           "label": "Execute a GraphQL query against a directory of `*.transitions.json` manifests",
@@ -332,7 +362,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "cli.trans-state.resolve",
       "status": "MAPPED",
       "triggers": [
@@ -341,7 +371,7 @@
           "selector": "trans-state resolve",
           "event": "exec",
           "evidence": [
-            "src/main.rs:132"
+            "src/main.rs:142"
           ],
           "role": "cli_subcommand",
           "label": "Resolve a UI selector/label, CLI command, MCP tool, or D-Bus name to action IDs",
@@ -362,7 +392,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "cli.trans-state.serve",
       "status": "MAPPED",
       "triggers": [
@@ -371,7 +401,7 @@
           "selector": "trans-state serve",
           "event": "exec",
           "evidence": [
-            "src/main.rs:185"
+            "src/main.rs:195"
           ],
           "role": "cli_subcommand",
           "label": "Run the HTTP/JSON + GraphQL queryable transition service over `*.transitions.json` manifests",
@@ -393,7 +423,7 @@
                 "cancellable_by": "proc:signal/SIGTERM"
               },
               "evidence": [
-                "src/main.rs:442",
+                "src/main.rs:510",
                 "src/serve.rs:118"
               ],
               "scope": "global",
@@ -402,7 +432,7 @@
           ],
           "outcome": "mutated",
           "evidence": [
-            "src/main.rs:442"
+            "src/main.rs:510"
           ]
         }
       ],
@@ -411,7 +441,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "cli.trans-state.verify_hashes",
       "status": "MAPPED",
       "triggers": [
@@ -420,7 +450,7 @@
           "selector": "trans-state verify_hashes",
           "event": "exec",
           "evidence": [
-            "src/main.rs:167"
+            "src/main.rs:177"
           ],
           "role": "cli_subcommand",
           "label": "Verify SHA-256 source-file provenance hashes recorded in a `*.transitions.json` manifest",
@@ -441,7 +471,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "http.get_graphql_sdl",
       "status": "MAPPED",
       "triggers": [
@@ -471,7 +501,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "http.get_health",
       "status": "MAPPED",
       "triggers": [
@@ -501,7 +531,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "http.get_v1_apps",
       "status": "MAPPED",
       "triggers": [
@@ -531,7 +561,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "http.post_graphql",
       "status": "MAPPED",
       "triggers": [
@@ -598,7 +628,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "http.post_v1_before",
       "status": "MAPPED",
       "triggers": [
@@ -665,7 +695,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "http.post_v1_before_command",
       "status": "MAPPED",
       "triggers": [
@@ -732,7 +762,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "a74a3e0",
+      "commit": "eb7d9be",
       "action": "http.post_v1_resolve",
       "status": "MAPPED",
       "triggers": [

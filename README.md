@@ -21,7 +21,8 @@ It extracts versioned, SHA-256-verified `*.transitions.json` manifests directly 
 - **Pure static extraction:** Zero runtime execution, zero external subprocesses, zero Python/Node runtime dependencies.
 - **14 swappable frontends:** CLI, Web, Linux OS (`systemd`, Polkit, D-Bus, `udev`), GTK, Qt, Electron (`gui-electron`), Electron+Tauri (`gui-desktop-ipc`), and Android (`gui-android`) all lower into one language-neutral IR (`IrProgram`).
 - **Cross-file resolution & shared-state tracking:** Indexes exported string constants and helper function summaries across JS/TS modules and tracks mutable module-level state (`state:<module>:<var>`) to surface multi-action contention hotspots.
-- **Deterministic static auditor (`trans-state audit`):** Flags unguarded irreversible mutations, destructive delete-before-rename sequences, non-transactional overwrites, IPC `invoke`/`on` mismatches, orphan channels, and shared-state contention in **text**, **JSON**, or **SARIF 2.1.0** (ready for GitHub Code Scanning).
+- **Deterministic static auditor (`trans-state audit`):** 14 rules (`TLIB001`–`TLIB008`, `TS101`–`TS104`, `TS201`–`TS202`) flagging unguarded irreversible mutations, delete-before-rename, non-transactional writes, IPC mode mismatches, spaghetti state hubs, asymmetric flags, blind overwrites, mutate-before-guard bugs, unsettled timeout `.kill()` deadlocks, and optimistic UI invokes without `try/catch` — in **text**, **JSON**, or **SARIF 2.1.0**.
+- **Visual Spaghetti X-Ray (`trans-state graph`):** Exports the bipartite `Action ↔ State` graph to color-coded **Mermaid**, **Graphviz DOT**, or **JSON** with a deterministic **Spaghetti Score (0–100)** and refactoring suggestions.
 - **Explicit uncertainty (never silently drops):** Unresolved guards, effects, and dynamic surfaces are emitted explicitly as `UNKNOWN_CONDITION`, `UNKNOWN_EFFECT`, and `not_mapped`.
 - **Queryable over CLI, HTTP/JSON, and GraphQL subset:** Query `before(action, given)`, `before-cmd`, `resolve`, `diff`, and `verify-hashes`.
 
@@ -48,6 +49,9 @@ cargo run -- audit --repo /path/to/electron-app --frontend gui-electron --format
 
 # CI gate with SARIF 2.1.0 output (exits with code 2 if any High/Critical finding exists)
 cargo run -- audit --repo /path/to/repo --format sarif --fail-on high --out audit.sarif
+
+# Export visual Action <-> State graph + Spaghetti Score (Mermaid, DOT, or JSON)
+cargo run -- graph --repo /path/to/electron-app --frontend gui-electron --format mermaid --out state-graph.mmd
 ```
 
 ### 2. Extract a Transition Manifest
@@ -131,7 +135,7 @@ See [docs/FRONTENDS.md](docs/FRONTENDS.md) for extraction details and how to add
 | Document | Contents |
 | --- | --- |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | `code -> IR -> DSL -> audit/query` pipeline, cross-file export index, shared-state graph, provenance |
-| [docs/AUDIT-RULES.md](docs/AUDIT-RULES.md) | All 8 deterministic audit rules (`TLIB001`–`TLIB008`), severities, SARIF 2.1.0 & GitHub Actions CI |
+| [docs/AUDIT-RULES.md](docs/AUDIT-RULES.md) | All 14 deterministic audit rules (`TLIB001`–`TLIB008`, `TS101`–`TS104`, `TS201`–`TS202`), SARIF 2.1.0 & CI |
 | [docs/FRONTENDS.md](docs/FRONTENDS.md) | All 14 frontends, auto-detection rules, and frontend authoring guide |
 | [docs/ART-DIRECTION.md](docs/ART-DIRECTION.md) | TransState visual identity, color tokens, logo/banner usage, diagramming conventions |
 | [spec/dsl-v0.md](spec/dsl-v0.md) | Formal transition DSL v0 specification |

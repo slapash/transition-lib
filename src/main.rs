@@ -11,6 +11,9 @@ use trans_state::cli_bind::before_command;
 use trans_state::compose::{BeforeRequest, ServiceIndex, project_fields};
 use trans_state::diff::diff_libraries;
 use trans_state::frontend::FrontendRegistry;
+use trans_state::graph::{
+    build_transition_graph, format_graph_dot, format_graph_json, format_graph_mermaid,
+};
 use trans_state::graphql::execute_graphql;
 use trans_state::hash::verify_manifest_hashes;
 use trans_state::schema::{Surface, TransitionLibrary};
@@ -36,6 +39,13 @@ enum AuditFormat {
     Text,
     Json,
     Sarif,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum GraphFormat {
+    Mermaid,
+    Dot,
+    Json,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -207,6 +217,25 @@ enum Command {
         /// Exit with code 2 if any finding meets or exceeds this severity
         #[arg(long, value_enum)]
         fail_on: Option<SeverityArg>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Export the Action <-> State transition graph, Spaghetti Score, and refactor suggestions
+    Graph {
+        /// Extract and graph a repo on the fly (mutually exclusive with --manifest)
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Graph a pre-extracted `*.transitions.json` manifest
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Optional logical app name override (when --repo is used)
+        #[arg(long)]
+        app: Option<String>,
+        /// Optional explicit language frontend ID (when --repo is used)
+        #[arg(long)]
+        frontend: Option<String>,
+        #[arg(long, value_enum, default_value_t = GraphFormat::Mermaid)]
+        format: GraphFormat,
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -430,6 +459,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if report.findings.iter().any(|f| f.severity >= min_sev) {
                     std::process::exit(2);
                 }
+            }
+        }
+        Command::Graph {
+            repo,
+            manifest,
+            app,
+            frontend,
+            format,
+            out,
+        } => {
+            let lib: TransitionLibrary = match (repo, manifest) {
+                (Some(r), None) => extract_repo_with_registry(
+                    &registry,
+                    &r,
+                    frontend.as_deref(),
+                    app.as_deref(),
+                )?,
+                (None, Some(m)) => serde_json::from_str(&fs::read_to_string(&m)?)?,
+                _ => {
+                    return Err("graph requires exactly one of --repo or --manifest".into());
+                }
+            };
+            let graph = build_transition_graph(&lib);
+            let rendered = match format {
+                GraphFormat::Mermaid => format_graph_mermaid(&graph),
+                GraphFormat::Dot => format_graph_dot(&graph),
+                GraphFormat::Json => {
+                    serde_json::to_string_pretty(&format_graph_json(&graph))? + "\n"
+                }
+            };
+            if let Some(out_path) = out {
+                if let Some(parent) = out_path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(out_path, rendered)?;
+            } else {
+                print!("{rendered}");
             }
         }
         Command::Serve { dir, bind } => {

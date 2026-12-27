@@ -693,6 +693,10 @@ struct ElectronCollector {
     primary_source: Option<String>,
     /// Deferred `window.<api>.<method>()` calls recorded before all preload files are scanned.
     api_method_refs: Vec<(String, String, String, Option<String>)>,
+    /// Optimistic-no-catch patterns keyed directly by IPC channel name.
+    optimistic_by_channel: BTreeMap<String, Vec<IrStmt>>,
+    /// Deferred optimistic-no-catch patterns keyed by `(api, method)` for `window.<api>.<method>()`.
+    optimistic_by_api_method: Vec<(String, String, IrStmt)>,
 }
 
 #[derive(Default)]
@@ -1197,6 +1201,17 @@ fn lower_electron_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), Strin
         }
     }
 
+    // Resolve deferred optimistic-no-catch patterns for `window.<api>.<method>()`.
+    for (api, method, stmt) in collector.optimistic_by_api_method {
+        if let Some(ch) = collector.bridge_by_api_method.get(&(api, method)) {
+            collector
+                .optimistic_by_channel
+                .entry(ch.clone())
+                .or_default()
+                .push(stmt);
+        }
+    }
+
     // Link IPC channels: bridge / renderer <-> ipcMain
     let mut all_channels = BTreeSet::new();
     for ch in collector.bridge_calls.keys() {
@@ -1255,6 +1270,9 @@ fn lower_electron_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), Strin
                 let mut combined_stmts = Vec::new();
                 for h in hs {
                     combined_stmts.extend(h.stmts.clone());
+                }
+                if let Some(opt_stmts) = collector.optimistic_by_channel.get(&ch) {
+                    combined_stmts.extend(opt_stmts.clone());
                 }
 
                 let action = format!("ui.ipc.{}", sanitize_action_segment(&ch));
@@ -1438,6 +1456,30 @@ impl<'a, 'c> ElectronFileCtx<'a, 'c> {
             Statement::VariableDeclaration(vd) => {
                 for decl in &vd.declarations {
                     if let Some(init) = &decl.init {
+                        let fn_name = match &decl.id {
+                            BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
+                            _ => context,
+                        };
+                        match unwrap_parens_and_await(init) {
+                            Expression::ArrowFunctionExpression(f) => {
+                                self.check_electron_optimistic(
+                                    &f.body.statements,
+                                    fn_name.unwrap_or("anonymous"),
+                                );
+                            }
+                            Expression::FunctionExpression(f) => {
+                                if let Some(body) = &f.body {
+                                    let name = f
+                                        .id
+                                        .as_ref()
+                                        .map(|i| i.name.as_str())
+                                        .or(fn_name)
+                                        .unwrap_or("anonymous");
+                                    self.check_electron_optimistic(&body.statements, name);
+                                }
+                            }
+                            _ => {}
+                        }
                         self.scan_expr(init, context, in_tray);
                     }
                 }
@@ -1445,6 +1487,10 @@ impl<'a, 'c> ElectronFileCtx<'a, 'c> {
             Statement::FunctionDeclaration(f) => {
                 let next_ctx = f.id.as_ref().map(|i| i.name.as_str()).or(context);
                 if let Some(body) = &f.body {
+                    self.check_electron_optimistic(
+                        &body.statements,
+                        next_ctx.unwrap_or("anonymous"),
+                    );
                     self.scan_stmts(&body.statements, next_ctx, in_tray);
                 }
             }
@@ -1481,12 +1527,40 @@ impl<'a, 'c> ElectronFileCtx<'a, 'c> {
                         oxc_ast::ast::Declaration::FunctionDeclaration(f) => {
                             let next_ctx = f.id.as_ref().map(|i| i.name.as_str()).or(context);
                             if let Some(body) = &f.body {
+                                self.check_electron_optimistic(
+                                    &body.statements,
+                                    next_ctx.unwrap_or("anonymous"),
+                                );
                                 self.scan_stmts(&body.statements, next_ctx, in_tray);
                             }
                         }
                         oxc_ast::ast::Declaration::VariableDeclaration(vd) => {
                             for d in &vd.declarations {
                                 if let Some(init) = &d.init {
+                                    let fn_name = match &d.id {
+                                        BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
+                                        _ => context,
+                                    };
+                                    match unwrap_parens_and_await(init) {
+                                        Expression::ArrowFunctionExpression(f) => {
+                                            self.check_electron_optimistic(
+                                                &f.body.statements,
+                                                fn_name.unwrap_or("anonymous"),
+                                            );
+                                        }
+                                        Expression::FunctionExpression(f) => {
+                                            if let Some(body) = &f.body {
+                                                let name = f
+                                                    .id
+                                                    .as_ref()
+                                                    .map(|i| i.name.as_str())
+                                                    .or(fn_name)
+                                                    .unwrap_or("anonymous");
+                                                self.check_electron_optimistic(&body.statements, name);
+                                            }
+                                        }
+                                        _ => {}
+                                    }
                                     self.scan_expr(init, context, in_tray);
                                 }
                             }
@@ -1496,6 +1570,39 @@ impl<'a, 'c> ElectronFileCtx<'a, 'c> {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn check_electron_optimistic(&mut self, stmts: &'a [Statement<'a>], fn_name: &str) {
+        let mut hits = Vec::new();
+        let mut saw_mutation = false;
+        scan_optimistic_stmts(
+            stmts,
+            self.lines,
+            self.aliases,
+            fn_name,
+            false,
+            false,
+            &mut saw_mutation,
+            &mut hits,
+        );
+        for hit in hits {
+            let stmt = make_optimistic_no_catch_stmt(self.lines, fn_name, hit.evidence);
+            match hit.target {
+                OptimisticTarget::Channel(ch) => {
+                    self.collector
+                        .optimistic_by_channel
+                        .entry(ch)
+                        .or_default()
+                        .push(stmt);
+                }
+                OptimisticTarget::BridgeMethod(api, method) => {
+                    self.collector
+                        .optimistic_by_api_method
+                        .push((api, method, stmt));
+                }
+                OptimisticTarget::TauriCommand(_) => {}
+            }
         }
     }
 
@@ -2044,8 +2151,14 @@ impl<'a> ElectronBodyLowerer<'a> {
         dialogs: &mut Vec<PendingDialog>,
     ) -> Vec<IrStmt> {
         let mut out = Vec::new();
+        let stem = module_state_stem(&self.lines.rel_path);
+        let state_prefix = format!("state:{stem}:");
+        let mut mutated_state_vars: Vec<(String, String)> = Vec::new();
+        let mut seen_reads: BTreeSet<String> = BTreeSet::new();
+
         for (idx, stmt) in stmts.iter().enumerate() {
             let rest = &stmts[idx + 1..];
+            let before_len = out.len();
             match stmt {
                 Statement::VariableDeclaration(vd) => {
                     for decl in &vd.declarations {
@@ -2105,9 +2218,98 @@ impl<'a> ElectronBodyLowerer<'a> {
                     }
                 }
                 Statement::IfStatement(if_s) => {
+                    self.lower_expr(&if_s.test, depth, visited, dialogs, &mut out);
+                    if stmt_always_returns(&if_s.consequent) && !mutated_state_vars.is_empty() {
+                        let guard_ev = self.lines.ev(if_s.test.span());
+                        for (var, mut_ev) in &mutated_state_vars {
+                            if !expr_is_sole_var_guard(&if_s.test, var) {
+                                out.push(IrStmt::Emit(Effect {
+                                    op: EffectOp::StateChange,
+                                    target: format!("pattern:mutate_before_guard:{stem}:{var}"),
+                                    reversible: Reversibility::No,
+                                    timing: crate::schema::Timing::immediate(),
+                                    evidence: vec![mut_ev.clone(), guard_ev.clone()],
+                                    scope: Scope::Session,
+                                    detail: Some(format!(
+                                        "'{var}' mutated before early-return guard"
+                                    )),
+                                    expires: None,
+                                }));
+                            }
+                        }
+                    }
                     self.lower_if(if_s, rest, depth, visited, dialogs, &mut out);
                 }
                 _ => {}
+            }
+
+            // Inspect newly emitted statements for state mutations, reads deduplication,
+            // and memory-before-disk `fs.writeFileSync` desyncs.
+            let mut new_writes: Vec<(String, String)> = Vec::new();
+            let mut write_file_sync_ev: Option<String> = None;
+            let mut write_idx = before_len;
+            for read_idx in before_len..out.len() {
+                let drop_dup_read = if let IrStmt::Emit(e) = &out[read_idx] {
+                    if e.op == EffectOp::StateChange
+                        && let Some(detail) = &e.detail
+                        && let Some(var) = detail.strip_prefix("read ")
+                    {
+                        !seen_reads.insert(var.to_string())
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if drop_dup_read {
+                    continue;
+                }
+                if let IrStmt::Emit(e) = &out[read_idx] {
+                    if e.op == EffectOp::StateChange
+                        && let Some(var) = e.target.strip_prefix(&state_prefix)
+                        && e.detail
+                            .as_deref()
+                            .is_some_and(|d| d.starts_with("write ") || d.starts_with("clear "))
+                    {
+                        let ev = e.evidence.first().cloned().unwrap_or_default();
+                        new_writes.push((var.to_string(), ev));
+                    }
+                    if e.detail
+                        .as_deref()
+                        .is_some_and(|d| d.starts_with("fs.writeFileSync("))
+                        && write_file_sync_ev.is_none()
+                    {
+                        write_file_sync_ev = e.evidence.first().cloned();
+                    }
+                }
+                if write_idx != read_idx {
+                    out.swap(write_idx, read_idx);
+                }
+                write_idx += 1;
+            }
+            out.truncate(write_idx);
+
+            if let Some(fs_ev) = write_file_sync_ev {
+                for (var, mut_ev) in &mutated_state_vars {
+                    out.push(IrStmt::Emit(Effect {
+                        op: EffectOp::StateChange,
+                        target: format!("pattern:mutate_before_guard:{stem}:{var}"),
+                        reversible: Reversibility::No,
+                        timing: crate::schema::Timing::immediate(),
+                        evidence: vec![mut_ev.clone(), fs_ev.clone()],
+                        scope: Scope::Session,
+                        detail: Some(format!(
+                            "'{var}' mutated in memory before fallible fs.writeFileSync"
+                        )),
+                        expires: None,
+                    }));
+                }
+            }
+
+            for (var, ev) in new_writes {
+                if !mutated_state_vars.iter().any(|(v, _)| v == &var) {
+                    mutated_state_vars.push((var, ev));
+                }
             }
         }
         out
@@ -2326,6 +2528,20 @@ impl<'a> ElectronBodyLowerer<'a> {
         }
     }
 
+    fn emit_module_state(&self, var: &str, op: &str, ev: String) -> IrStmt {
+        let stem = module_state_stem(&self.lines.rel_path);
+        IrStmt::Emit(Effect {
+            op: EffectOp::StateChange,
+            target: format!("state:{stem}:{var}"),
+            reversible: Reversibility::Yes,
+            timing: crate::schema::Timing::immediate(),
+            evidence: vec![ev],
+            scope: Scope::Session,
+            detail: Some(format!("{op} {var}")),
+            expires: None,
+        })
+    }
+
     fn lower_expr(
         &self,
         expr: &'a Expression<'a>,
@@ -2336,6 +2552,26 @@ impl<'a> ElectronBodyLowerer<'a> {
     ) {
         let u = unwrap_parens_and_await(expr);
         match u {
+            Expression::Identifier(id) => {
+                let var = id.name.as_str();
+                if self.aliases.module_state_vars.contains(var) {
+                    out.push(self.emit_module_state(var, "read", self.lines.ev(id.span)));
+                }
+            }
+            Expression::UnaryExpression(un) => {
+                self.lower_expr(&un.argument, depth, visited, dialogs, out);
+            }
+            Expression::BinaryExpression(b) => {
+                self.lower_expr(&b.left, depth, visited, dialogs, out);
+                self.lower_expr(&b.right, depth, visited, dialogs, out);
+            }
+            Expression::StaticMemberExpression(m) => {
+                self.lower_expr(&m.object, depth, visited, dialogs, out);
+            }
+            Expression::ComputedMemberExpression(m) => {
+                self.lower_expr(&m.object, depth, visited, dialogs, out);
+                self.lower_expr(&m.expression, depth, visited, dialogs, out);
+            }
             Expression::CallExpression(call) => self.lower_call(call, depth, visited, dialogs, out),
             Expression::ChainExpression(ch) => {
                 if let ChainElement::CallExpression(call) = &ch.expression {
@@ -2344,7 +2580,8 @@ impl<'a> ElectronBodyLowerer<'a> {
             }
             Expression::NewExpression(ne) => {
                 let ev = self.lines.ev(ne.span);
-                if ident_name(&ne.callee).is_some_and(|n| self.aliases.notification_names.contains(n)) {
+                let callee_name = ident_name(&ne.callee);
+                if callee_name.is_some_and(|n| self.aliases.notification_names.contains(n)) {
                     let title = static_string_arg(ne.arguments.first())
                         .unwrap_or_else(|| "notification".into());
                     out.push(IrStmt::Emit(effect_ui_notify(
@@ -2352,9 +2589,36 @@ impl<'a> ElectronBodyLowerer<'a> {
                         format!("new Notification({title})"),
                         vec![ev],
                     )));
+                } else if callee_name == Some("Promise")
+                    && let Some(exec_arg) = ne.arguments.first().and_then(|a| a.as_expression())
+                {
+                    match unwrap_parens_and_await(exec_arg) {
+                        Expression::ArrowFunctionExpression(f) => {
+                            let mut inner_dialogs = Vec::new();
+                            out.extend(self.lower_stmts(
+                                &f.body.statements,
+                                depth,
+                                visited,
+                                &mut inner_dialogs,
+                            ));
+                        }
+                        Expression::FunctionExpression(f) => {
+                            if let Some(body) = &f.body {
+                                let mut inner_dialogs = Vec::new();
+                                out.extend(self.lower_stmts(
+                                    &body.statements,
+                                    depth,
+                                    visited,
+                                    &mut inner_dialogs,
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
             Expression::ConditionalExpression(c) => {
+                self.lower_expr(&c.test, depth, visited, dialogs, out);
                 self.lower_expr(&c.consequent, depth, visited, dialogs, out);
                 self.lower_expr(&c.alternate, depth, visited, dialogs, out);
             }
@@ -2372,17 +2636,14 @@ impl<'a> ElectronBodyLowerer<'a> {
                     let var = id.name.as_str();
                     if self.aliases.module_state_vars.contains(var) {
                         let ev = self.lines.ev(a.span);
-                        let stem = module_state_stem(&self.lines.rel_path);
-                        out.push(IrStmt::Emit(Effect {
-                            op: EffectOp::StateChange,
-                            target: format!("state:{stem}:{var}"),
-                            reversible: Reversibility::Yes,
-                            timing: crate::schema::Timing::immediate(),
-                            evidence: vec![ev],
-                            scope: Scope::Session,
-                            detail: Some(format!("write {var}")),
-                            expires: None,
-                        }));
+                        let op = if a.operator == oxc_ast::ast::AssignmentOperator::Assign
+                            && is_clear_value(&a.right)
+                        {
+                            "clear"
+                        } else {
+                            "write"
+                        };
+                        out.push(self.emit_module_state(var, op, ev));
                     }
                 }
                 self.lower_expr(&a.right, depth, visited, dialogs, out);
@@ -2616,22 +2877,35 @@ impl<'a> ElectronBodyLowerer<'a> {
             }
         }
 
-        // 6b. Top-level shared Map/Set mutations (e.g. `beforeOnboarding.set/delete/clear`)
+        // 6b. Top-level shared Map/Set mutations & reads (e.g. `beforeOnboarding.set/delete/clear/get/has`)
         if let Some(m) = call.callee.as_member_expression()
             && let Some(prop) = m.static_property_name()
-            && matches!(prop, "set" | "delete" | "clear" | "add")
+            && matches!(prop, "set" | "delete" | "clear" | "add" | "get" | "has")
             && let Some(obj_name) = ident_name(unwrap_parens_and_await(m.object()))
             && self.aliases.module_state_vars.contains(obj_name)
         {
+            let op = match prop {
+                "delete" | "clear" => "clear",
+                "set" | "add" => "write",
+                _ => "read",
+            };
+            out.push(self.emit_module_state(obj_name, op, ev.clone()));
+        }
+
+        // 6c. Unsettled `setTimeout(() => { proc.kill() }, ms)` (no SIGKILL, no resolve/reject)
+        if ident_name(&call.callee) == Some("setTimeout") && check_set_timeout_unsettled_kill(call) {
             let stem = module_state_stem(&self.lines.rel_path);
             out.push(IrStmt::Emit(Effect {
                 op: EffectOp::StateChange,
-                target: format!("state:{stem}:{obj_name}"),
-                reversible: Reversibility::Yes,
+                target: format!("pattern:unsettled_timeout_kill:{stem}"),
+                reversible: Reversibility::No,
                 timing: crate::schema::Timing::immediate(),
                 evidence: vec![ev.clone()],
                 scope: Scope::Session,
-                detail: Some(format!("{obj_name}.{prop}()")),
+                detail: Some(
+                    "setTimeout calls .kill() (SIGTERM) without settling Promise or SIGKILL escalation"
+                        .into(),
+                ),
                 expires: None,
             }));
         }
@@ -2794,6 +3068,516 @@ fn arg_path_hint(arg: Option<&Argument<'_>>, lines: &LineIndex) -> String {
     }
 }
 
+fn is_clear_value(expr: &Expression<'_>) -> bool {
+    match unwrap_parens_and_await(expr) {
+        Expression::BooleanLiteral(b) => !b.value,
+        Expression::NullLiteral(_) => true,
+        Expression::Identifier(id) => id.name.as_str() == "undefined",
+        Expression::NumericLiteral(n) => n.value == 0.0,
+        Expression::StringLiteral(s) => s.value.is_empty(),
+        Expression::TemplateLiteral(t) => {
+            t.expressions.is_empty() && t.quasis.first().is_some_and(|q| q.value.raw.is_empty())
+        }
+        _ => false,
+    }
+}
+
+fn expr_is_sole_var_guard(expr: &Expression<'_>, var: &str) -> bool {
+    match unwrap_parens_and_await(expr) {
+        Expression::Identifier(id) => id.name.as_str() == var,
+        Expression::UnaryExpression(u)
+            if matches!(u.operator, oxc_ast::ast::UnaryOperator::LogicalNot) =>
+        {
+            expr_is_sole_var_guard(&u.argument, var)
+        }
+        Expression::BinaryExpression(b) => {
+            let left_is_var = ident_name(unwrap_parens_and_await(&b.left)) == Some(var);
+            let right_is_var = ident_name(unwrap_parens_and_await(&b.right)) == Some(var);
+            let left_is_lit = matches!(
+                unwrap_parens_and_await(&b.left),
+                Expression::BooleanLiteral(_)
+                    | Expression::NullLiteral(_)
+                    | Expression::NumericLiteral(_)
+                    | Expression::StringLiteral(_)
+            ) || ident_name(unwrap_parens_and_await(&b.left)) == Some("undefined");
+            let right_is_lit = matches!(
+                unwrap_parens_and_await(&b.right),
+                Expression::BooleanLiteral(_)
+                    | Expression::NullLiteral(_)
+                    | Expression::NumericLiteral(_)
+                    | Expression::StringLiteral(_)
+            ) || ident_name(unwrap_parens_and_await(&b.right)) == Some("undefined");
+            (left_is_var && right_is_lit) || (right_is_var && left_is_lit)
+        }
+        _ => false,
+    }
+}
+
+fn check_set_timeout_unsettled_kill(call: &CallExpression<'_>) -> bool {
+    let Some(cb) = call.arguments.first().and_then(|a| a.as_expression()) else {
+        return false;
+    };
+    let mut has_non_sigkill = false;
+    let mut has_settle = false;
+    match unwrap_parens_and_await(cb) {
+        Expression::ArrowFunctionExpression(f) => {
+            scan_timeout_cb_stmts(&f.body.statements, &mut has_non_sigkill, &mut has_settle);
+        }
+        Expression::FunctionExpression(f) => {
+            if let Some(body) = &f.body {
+                scan_timeout_cb_stmts(&body.statements, &mut has_non_sigkill, &mut has_settle);
+            }
+        }
+        _ => return false,
+    }
+    has_non_sigkill && !has_settle
+}
+
+fn scan_timeout_cb_stmts(
+    stmts: &[Statement<'_>],
+    has_non_sigkill: &mut bool,
+    has_settle: &mut bool,
+) {
+    for stmt in stmts {
+        match stmt {
+            Statement::ExpressionStatement(es) => {
+                scan_timeout_cb_expr(&es.expression, has_non_sigkill, has_settle);
+            }
+            Statement::VariableDeclaration(vd) => {
+                for d in &vd.declarations {
+                    if let Some(init) = &d.init {
+                        scan_timeout_cb_expr(init, has_non_sigkill, has_settle);
+                    }
+                }
+            }
+            Statement::ReturnStatement(r) => {
+                if let Some(arg) = &r.argument {
+                    scan_timeout_cb_expr(arg, has_non_sigkill, has_settle);
+                }
+            }
+            Statement::BlockStatement(b) => {
+                scan_timeout_cb_stmts(&b.body, has_non_sigkill, has_settle);
+            }
+            Statement::IfStatement(s) => {
+                scan_timeout_cb_expr(&s.test, has_non_sigkill, has_settle);
+                scan_timeout_cb_stmts(std::slice::from_ref(&s.consequent), has_non_sigkill, has_settle);
+                if let Some(alt) = &s.alternate {
+                    scan_timeout_cb_stmts(std::slice::from_ref(alt), has_non_sigkill, has_settle);
+                }
+            }
+            Statement::TryStatement(t) => {
+                scan_timeout_cb_stmts(&t.block.body, has_non_sigkill, has_settle);
+                if let Some(h) = &t.handler {
+                    scan_timeout_cb_stmts(&h.body.body, has_non_sigkill, has_settle);
+                }
+                if let Some(f) = &t.finalizer {
+                    scan_timeout_cb_stmts(&f.body, has_non_sigkill, has_settle);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn scan_timeout_cb_expr(expr: &Expression<'_>, has_non_sigkill: &mut bool, has_settle: &mut bool) {
+    match unwrap_parens_and_await(expr) {
+        Expression::CallExpression(call) => {
+            if matches!(ident_name(&call.callee), Some("resolve" | "reject")) {
+                *has_settle = true;
+            }
+            if let Some(m) = call.callee.as_member_expression()
+                && m.static_property_name() == Some("kill")
+            {
+                let has_sigkill = call.arguments.iter().any(|a| {
+                    a.as_expression().is_some_and(|e| {
+                        static_string_expr(e)
+                            .is_some_and(|s| s.eq_ignore_ascii_case("SIGKILL"))
+                            || ident_name(unwrap_parens_and_await(e)) == Some("SIGKILL")
+                    })
+                });
+                if !has_sigkill {
+                    *has_non_sigkill = true;
+                }
+            }
+            if let Some(m) = call.callee.as_member_expression() {
+                scan_timeout_cb_expr(m.object(), has_non_sigkill, has_settle);
+            }
+            for arg in &call.arguments {
+                if let Some(e) = arg.as_expression() {
+                    scan_timeout_cb_expr(e, has_non_sigkill, has_settle);
+                }
+            }
+        }
+        Expression::ChainExpression(ch) => {
+            if let ChainElement::CallExpression(call) = &ch.expression {
+                if let Some(m) = call.callee.as_member_expression()
+                    && m.static_property_name() == Some("kill")
+                {
+                    let has_sigkill = call.arguments.iter().any(|a| {
+                        a.as_expression().is_some_and(|e| {
+                            static_string_expr(e)
+                                .is_some_and(|s| s.eq_ignore_ascii_case("SIGKILL"))
+                                || ident_name(unwrap_parens_and_await(e)) == Some("SIGKILL")
+                        })
+                    });
+                    if !has_sigkill {
+                        *has_non_sigkill = true;
+                    }
+                }
+                for arg in &call.arguments {
+                    if let Some(e) = arg.as_expression() {
+                        scan_timeout_cb_expr(e, has_non_sigkill, has_settle);
+                    }
+                }
+            }
+        }
+        Expression::LogicalExpression(l) => {
+            scan_timeout_cb_expr(&l.left, has_non_sigkill, has_settle);
+            scan_timeout_cb_expr(&l.right, has_non_sigkill, has_settle);
+        }
+        Expression::ConditionalExpression(c) => {
+            scan_timeout_cb_expr(&c.test, has_non_sigkill, has_settle);
+            scan_timeout_cb_expr(&c.consequent, has_non_sigkill, has_settle);
+            scan_timeout_cb_expr(&c.alternate, has_non_sigkill, has_settle);
+        }
+        Expression::SequenceExpression(s) => {
+            for e in &s.expressions {
+                scan_timeout_cb_expr(e, has_non_sigkill, has_settle);
+            }
+        }
+        Expression::ArrowFunctionExpression(f) => {
+            scan_timeout_cb_stmts(&f.body.statements, has_non_sigkill, has_settle);
+        }
+        Expression::FunctionExpression(f) => {
+            if let Some(body) = &f.body {
+                scan_timeout_cb_stmts(&body.statements, has_non_sigkill, has_settle);
+            }
+        }
+        _ => {}
+    }
+}
+
+enum OptimisticTarget {
+    Channel(String),
+    BridgeMethod(String, String),
+    TauriCommand(String),
+}
+
+struct OptimisticHit {
+    target: OptimisticTarget,
+    evidence: String,
+}
+
+fn make_optimistic_no_catch_stmt(lines: &LineIndex, fn_name: &str, ev: String) -> IrStmt {
+    let stem = module_state_stem(&lines.rel_path);
+    let safe_fn = sanitize_action_segment(fn_name);
+    IrStmt::Emit(Effect {
+        op: EffectOp::StateChange,
+        target: format!("pattern:optimistic_no_catch:{stem}:{safe_fn}"),
+        reversible: Reversibility::No,
+        timing: crate::schema::Timing::immediate(),
+        evidence: vec![ev],
+        scope: Scope::Session,
+        detail: Some(
+            "UI/store state mutated before unguarded await IPC invoke (no try/catch rollback)"
+                .into(),
+        ),
+        expires: None,
+    })
+}
+
+fn is_ui_state_setter_name(name: &str) -> bool {
+    name.len() > 3
+        && name.starts_with("set")
+        && name.as_bytes()[3].is_ascii_uppercase()
+}
+
+fn expr_has_catch_chain(expr: &Expression<'_>) -> bool {
+    let mut cur = expr;
+    loop {
+        match cur {
+            Expression::ParenthesizedExpression(p) => cur = &p.expression,
+            Expression::CallExpression(call) => {
+                if let Some(m) = call.callee.as_member_expression() {
+                    if m.static_property_name() == Some("catch") {
+                        return true;
+                    }
+                    cur = m.object();
+                } else {
+                    return false;
+                }
+            }
+            Expression::ChainExpression(ch) => {
+                if let ChainElement::CallExpression(call) = &ch.expression
+                    && let Some(m) = call.callee.as_member_expression()
+                {
+                    if m.static_property_name() == Some("catch") {
+                        return true;
+                    }
+                    cur = m.object();
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_optimistic_stmts(
+    stmts: &[Statement<'_>],
+    lines: &LineIndex,
+    aliases: &JsFileAliases,
+    _fn_name: &str,
+    is_tauri: bool,
+    in_try: bool,
+    saw_mutation: &mut bool,
+    hits: &mut Vec<OptimisticHit>,
+) {
+    for stmt in stmts {
+        match stmt {
+            Statement::ExpressionStatement(es) => {
+                scan_optimistic_expr(
+                    &es.expression,
+                    lines,
+                    aliases,
+                    is_tauri,
+                    in_try,
+                    saw_mutation,
+                    hits,
+                );
+            }
+            Statement::VariableDeclaration(vd) => {
+                for d in &vd.declarations {
+                    if let Some(init) = &d.init {
+                        scan_optimistic_expr(
+                            init,
+                            lines,
+                            aliases,
+                            is_tauri,
+                            in_try,
+                            saw_mutation,
+                            hits,
+                        );
+                    }
+                }
+            }
+            Statement::ReturnStatement(r) => {
+                if let Some(arg) = &r.argument {
+                    scan_optimistic_expr(
+                        arg,
+                        lines,
+                        aliases,
+                        is_tauri,
+                        in_try,
+                        saw_mutation,
+                        hits,
+                    );
+                }
+            }
+            Statement::BlockStatement(b) => {
+                scan_optimistic_stmts(
+                    &b.body,
+                    lines,
+                    aliases,
+                    _fn_name,
+                    is_tauri,
+                    in_try,
+                    saw_mutation,
+                    hits,
+                );
+            }
+            Statement::IfStatement(s) => {
+                scan_optimistic_expr(
+                    &s.test,
+                    lines,
+                    aliases,
+                    is_tauri,
+                    in_try,
+                    saw_mutation,
+                    hits,
+                );
+                let mut then_mut = *saw_mutation;
+                scan_optimistic_stmts(
+                    std::slice::from_ref(&s.consequent),
+                    lines,
+                    aliases,
+                    _fn_name,
+                    is_tauri,
+                    in_try,
+                    &mut then_mut,
+                    hits,
+                );
+                if let Some(alt) = &s.alternate {
+                    let mut else_mut = *saw_mutation;
+                    scan_optimistic_stmts(
+                        std::slice::from_ref(alt),
+                        lines,
+                        aliases,
+                        _fn_name,
+                        is_tauri,
+                        in_try,
+                        &mut else_mut,
+                        hits,
+                    );
+                    *saw_mutation = *saw_mutation || then_mut || else_mut;
+                } else {
+                    *saw_mutation = *saw_mutation || then_mut;
+                }
+            }
+            Statement::TryStatement(t) => {
+                scan_optimistic_stmts(
+                    &t.block.body,
+                    lines,
+                    aliases,
+                    _fn_name,
+                    is_tauri,
+                    true,
+                    saw_mutation,
+                    hits,
+                );
+                if let Some(h) = &t.handler {
+                    scan_optimistic_stmts(
+                        &h.body.body,
+                        lines,
+                        aliases,
+                        _fn_name,
+                        is_tauri,
+                        in_try,
+                        saw_mutation,
+                        hits,
+                    );
+                }
+                if let Some(f) = &t.finalizer {
+                    scan_optimistic_stmts(
+                        &f.body,
+                        lines,
+                        aliases,
+                        _fn_name,
+                        is_tauri,
+                        in_try,
+                        saw_mutation,
+                        hits,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn scan_optimistic_expr(
+    expr: &Expression<'_>,
+    lines: &LineIndex,
+    aliases: &JsFileAliases,
+    is_tauri: bool,
+    in_try: bool,
+    saw_mutation: &mut bool,
+    hits: &mut Vec<OptimisticHit>,
+) {
+    match expr {
+        Expression::ParenthesizedExpression(p) => {
+            scan_optimistic_expr(&p.expression, lines, aliases, is_tauri, in_try, saw_mutation, hits);
+        }
+        Expression::AwaitExpression(aw) => {
+            let has_catch = expr_has_catch_chain(&aw.argument);
+            if *saw_mutation && !in_try && !has_catch {
+                let inner = unwrap_parens_and_await(&aw.argument);
+                let call_opt = match inner {
+                    Expression::CallExpression(c) => Some(c.as_ref()),
+                    Expression::ChainExpression(ch) => match &ch.expression {
+                        ChainElement::CallExpression(c) => Some(c.as_ref()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(call) = call_opt {
+                    let ev = lines.ev(call.span);
+                    if is_tauri {
+                        if is_tauri_invoke_callee(&call.callee, aliases)
+                            && let Some(cmd) = static_string_arg(call.arguments.first())
+                        {
+                            hits.push(OptimisticHit {
+                                target: OptimisticTarget::TauriCommand(cmd),
+                                evidence: ev,
+                            });
+                        }
+                    } else if let Some(kind) = aliases.match_electron_member(
+                        &call.callee,
+                        &aliases.ipc_renderer_names,
+                        "ipcRenderer",
+                    ) && kind == "invoke"
+                        && let Some(ch) = aliases.resolve_string_arg(call.arguments.first())
+                    {
+                        hits.push(OptimisticHit {
+                            target: OptimisticTarget::Channel(ch),
+                            evidence: ev,
+                        });
+                    } else if let Some(m) = call.callee.as_member_expression()
+                        && let Some(method) = m.static_property_name()
+                        && let Some(inner_m) = unwrap_parens_and_await(m.object()).as_member_expression()
+                        && let Some(api) = inner_m.static_property_name()
+                        && ident_name(unwrap_parens_and_await(inner_m.object())) == Some("window")
+                    {
+                        hits.push(OptimisticHit {
+                            target: OptimisticTarget::BridgeMethod(
+                                api.to_string(),
+                                method.to_string(),
+                            ),
+                            evidence: ev,
+                        });
+                    }
+                }
+            }
+            // Don't double-report nested await unless it's not already handled; check args for mutations
+            if let Expression::CallExpression(call) = unwrap_parens_and_await(&aw.argument) {
+                for arg in &call.arguments {
+                    if let Some(e) = arg.as_expression() {
+                        scan_optimistic_expr(e, lines, aliases, is_tauri, in_try, saw_mutation, hits);
+                    }
+                }
+            }
+        }
+        Expression::AssignmentExpression(a) => {
+            scan_optimistic_expr(&a.right, lines, aliases, is_tauri, in_try, saw_mutation, hits);
+            *saw_mutation = true;
+        }
+        Expression::CallExpression(call) => {
+            if let Some(m) = call.callee.as_member_expression()
+                && m.static_property_name() == Some("set")
+            {
+                *saw_mutation = true;
+            } else if ident_name(&call.callee).is_some_and(is_ui_state_setter_name) {
+                *saw_mutation = true;
+            }
+            if let Some(m) = call.callee.as_member_expression() {
+                scan_optimistic_expr(m.object(), lines, aliases, is_tauri, in_try, saw_mutation, hits);
+            }
+            for arg in &call.arguments {
+                if let Some(e) = arg.as_expression() {
+                    scan_optimistic_expr(e, lines, aliases, is_tauri, in_try, saw_mutation, hits);
+                }
+            }
+        }
+        Expression::LogicalExpression(l) => {
+            scan_optimistic_expr(&l.left, lines, aliases, is_tauri, in_try, saw_mutation, hits);
+            scan_optimistic_expr(&l.right, lines, aliases, is_tauri, in_try, saw_mutation, hits);
+        }
+        Expression::ConditionalExpression(c) => {
+            scan_optimistic_expr(&c.test, lines, aliases, is_tauri, in_try, saw_mutation, hits);
+            scan_optimistic_expr(&c.consequent, lines, aliases, is_tauri, in_try, saw_mutation, hits);
+            scan_optimistic_expr(&c.alternate, lines, aliases, is_tauri, in_try, saw_mutation, hits);
+        }
+        Expression::SequenceExpression(s) => {
+            for e in &s.expressions {
+                scan_optimistic_expr(e, lines, aliases, is_tauri, in_try, saw_mutation, hits);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn stmt_always_returns(stmt: &Statement<'_>) -> bool {
     match stmt {
         Statement::ReturnStatement(_) | Statement::ThrowStatement(_) => true,
@@ -2865,6 +3649,7 @@ struct RustFnDef {
 
 fn lower_tauri_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), String> {
     let mut invokes: BTreeMap<String, Vec<TauriInvoke>> = BTreeMap::new();
+    let mut optimistic_by_cmd: BTreeMap<String, Vec<IrStmt>> = BTreeMap::new();
     let mut not_mapped = Vec::new();
     let mut commands: BTreeMap<String, TauriCommand> = BTreeMap::new();
     let mut registered_handlers: BTreeSet<String> = BTreeSet::new();
@@ -2884,7 +3669,15 @@ fn lower_tauri_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), String> 
         let alloc = Allocator::default();
         let prog = parse_js_or_ts(&alloc, &path, &lines.source);
         let aliases = JsFileAliases::from_program(&prog);
-        scan_tauri_invokes_stmts(&prog.body, &lines, &aliases, None, &mut invokes, &mut not_mapped);
+        scan_tauri_invokes_stmts(
+            &prog.body,
+            &lines,
+            &aliases,
+            None,
+            &mut invokes,
+            &mut optimistic_by_cmd,
+            &mut not_mapped,
+        );
     }
 
     // 2. Scan Rust files for `#[tauri::command]`, `generate_handler![...]`, and helper fns
@@ -2972,7 +3765,7 @@ fn lower_tauri_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), String> 
 
                 let mut visited = BTreeSet::new();
                 visited.insert(cmd_name.clone());
-                let stmts = if let Some((raw_src, clean_src)) = rust_files_data.get(&cmd.rel_path) {
+                let mut stmts = if let Some((raw_src, clean_src)) = rust_files_data.get(&cmd.rel_path) {
                     lower_rust_body(
                         &cmd.rel_path,
                         raw_src,
@@ -2987,6 +3780,9 @@ fn lower_tauri_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), String> 
                 } else {
                     Vec::new()
                 };
+                if let Some(opt_stmts) = optimistic_by_cmd.get(&cmd_name) {
+                    stmts.extend(opt_stmts.clone());
+                }
 
                 let action = format!("ui.tauri.{}", sanitize_action_segment(&cmd_name));
                 let fn_key = format!("__tauri_cmd_{}", sanitize_action_segment(&cmd_name));
@@ -3022,18 +3818,56 @@ fn lower_tauri_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), String> 
     Ok(())
 }
 
+fn check_tauri_optimistic(
+    stmts: &[Statement<'_>],
+    lines: &LineIndex,
+    aliases: &JsFileAliases,
+    fn_name: &str,
+    optimistic_by_cmd: &mut BTreeMap<String, Vec<IrStmt>>,
+) {
+    let mut hits = Vec::new();
+    let mut saw_mutation = false;
+    scan_optimistic_stmts(
+        stmts,
+        lines,
+        aliases,
+        fn_name,
+        true,
+        false,
+        &mut saw_mutation,
+        &mut hits,
+    );
+    for hit in hits {
+        if let OptimisticTarget::TauriCommand(cmd) = hit.target {
+            optimistic_by_cmd
+                .entry(cmd)
+                .or_default()
+                .push(make_optimistic_no_catch_stmt(lines, fn_name, hit.evidence));
+        }
+    }
+}
+
 fn scan_tauri_invokes_stmts(
     stmts: &[Statement<'_>],
     lines: &LineIndex,
     aliases: &JsFileAliases,
     context: Option<&str>,
     invokes: &mut BTreeMap<String, Vec<TauriInvoke>>,
+    optimistic_by_cmd: &mut BTreeMap<String, Vec<IrStmt>>,
     not_mapped: &mut Vec<NotMappedSurface>,
 ) {
     for stmt in stmts {
         match stmt {
             Statement::ExpressionStatement(es) => {
-                scan_tauri_invokes_expr(&es.expression, lines, aliases, context, invokes, not_mapped);
+                scan_tauri_invokes_expr(
+                    &es.expression,
+                    lines,
+                    aliases,
+                    context,
+                    invokes,
+                    optimistic_by_cmd,
+                    not_mapped,
+                );
             }
             Statement::VariableDeclaration(vd) => {
                 for decl in &vd.declarations {
@@ -3042,32 +3876,109 @@ fn scan_tauri_invokes_stmts(
                         _ => context,
                     };
                     if let Some(init) = &decl.init {
-                        scan_tauri_invokes_expr(init, lines, aliases, next_ctx, invokes, not_mapped);
+                        match unwrap_parens_and_await(init) {
+                            Expression::ArrowFunctionExpression(f) => {
+                                check_tauri_optimistic(
+                                    &f.body.statements,
+                                    lines,
+                                    aliases,
+                                    next_ctx.unwrap_or("anonymous"),
+                                    optimistic_by_cmd,
+                                );
+                            }
+                            Expression::FunctionExpression(f) => {
+                                if let Some(body) = &f.body {
+                                    let name = f
+                                        .id
+                                        .as_ref()
+                                        .map(|i| i.name.as_str())
+                                        .or(next_ctx)
+                                        .unwrap_or("anonymous");
+                                    check_tauri_optimistic(
+                                        &body.statements,
+                                        lines,
+                                        aliases,
+                                        name,
+                                        optimistic_by_cmd,
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                        scan_tauri_invokes_expr(
+                            init,
+                            lines,
+                            aliases,
+                            next_ctx,
+                            invokes,
+                            optimistic_by_cmd,
+                            not_mapped,
+                        );
                     }
                 }
             }
             Statement::FunctionDeclaration(f) => {
                 let next_ctx = f.id.as_ref().map(|i| i.name.as_str()).or(context);
                 if let Some(body) = &f.body {
-                    scan_tauri_invokes_stmts(&body.statements, lines, aliases, next_ctx, invokes, not_mapped);
+                    check_tauri_optimistic(
+                        &body.statements,
+                        lines,
+                        aliases,
+                        next_ctx.unwrap_or("anonymous"),
+                        optimistic_by_cmd,
+                    );
+                    scan_tauri_invokes_stmts(
+                        &body.statements,
+                        lines,
+                        aliases,
+                        next_ctx,
+                        invokes,
+                        optimistic_by_cmd,
+                        not_mapped,
+                    );
                 }
             }
             Statement::ReturnStatement(r) => {
                 if let Some(arg) = &r.argument {
-                    scan_tauri_invokes_expr(arg, lines, aliases, context, invokes, not_mapped);
+                    scan_tauri_invokes_expr(
+                        arg,
+                        lines,
+                        aliases,
+                        context,
+                        invokes,
+                        optimistic_by_cmd,
+                        not_mapped,
+                    );
                 }
             }
             Statement::BlockStatement(b) => {
-                scan_tauri_invokes_stmts(&b.body, lines, aliases, context, invokes, not_mapped);
+                scan_tauri_invokes_stmts(
+                    &b.body,
+                    lines,
+                    aliases,
+                    context,
+                    invokes,
+                    optimistic_by_cmd,
+                    not_mapped,
+                );
             }
             Statement::IfStatement(s) => {
-                scan_tauri_invokes_expr(&s.test, lines, aliases, context, invokes, not_mapped);
+                scan_tauri_invokes_expr(
+                    &s.test,
+                    lines,
+                    aliases,
+                    context,
+                    invokes,
+                    optimistic_by_cmd,
+                    not_mapped,
+                );
                 scan_tauri_invokes_stmts(
                     std::slice::from_ref(&s.consequent),
                     lines,
                     aliases,
                     context,
                     invokes,
+                    optimistic_by_cmd,
                     not_mapped,
                 );
                 if let Some(alt) = &s.alternate {
@@ -3077,33 +3988,66 @@ fn scan_tauri_invokes_stmts(
                         aliases,
                         context,
                         invokes,
+                        optimistic_by_cmd,
                         not_mapped,
                     );
                 }
             }
             Statement::TryStatement(t) => {
-                scan_tauri_invokes_stmts(&t.block.body, lines, aliases, context, invokes, not_mapped);
+                scan_tauri_invokes_stmts(
+                    &t.block.body,
+                    lines,
+                    aliases,
+                    context,
+                    invokes,
+                    optimistic_by_cmd,
+                    not_mapped,
+                );
                 if let Some(h) = &t.handler {
-                    scan_tauri_invokes_stmts(&h.body.body, lines, aliases, context, invokes, not_mapped);
+                    scan_tauri_invokes_stmts(
+                        &h.body.body,
+                        lines,
+                        aliases,
+                        context,
+                        invokes,
+                        optimistic_by_cmd,
+                        not_mapped,
+                    );
                 }
             }
             Statement::ExportDefaultDeclaration(e) => match &e.declaration {
                 oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
                     let next_ctx = f.id.as_ref().map(|i| i.name.as_str()).or(context);
                     if let Some(body) = &f.body {
+                        check_tauri_optimistic(
+                            &body.statements,
+                            lines,
+                            aliases,
+                            next_ctx.unwrap_or("default"),
+                            optimistic_by_cmd,
+                        );
                         scan_tauri_invokes_stmts(
                             &body.statements,
                             lines,
                             aliases,
                             next_ctx,
                             invokes,
+                            optimistic_by_cmd,
                             not_mapped,
                         );
                     }
                 }
                 other => {
                     if let Some(expr) = other.as_expression() {
-                        scan_tauri_invokes_expr(expr, lines, aliases, context, invokes, not_mapped);
+                        scan_tauri_invokes_expr(
+                            expr,
+                            lines,
+                            aliases,
+                            context,
+                            invokes,
+                            optimistic_by_cmd,
+                            not_mapped,
+                        );
                     }
                 }
             },
@@ -3113,12 +4057,20 @@ fn scan_tauri_invokes_stmts(
                         oxc_ast::ast::Declaration::FunctionDeclaration(f) => {
                             let next_ctx = f.id.as_ref().map(|i| i.name.as_str()).or(context);
                             if let Some(body) = &f.body {
+                                check_tauri_optimistic(
+                                    &body.statements,
+                                    lines,
+                                    aliases,
+                                    next_ctx.unwrap_or("anonymous"),
+                                    optimistic_by_cmd,
+                                );
                                 scan_tauri_invokes_stmts(
                                     &body.statements,
                                     lines,
                                     aliases,
                                     next_ctx,
                                     invokes,
+                                    optimistic_by_cmd,
                                     not_mapped,
                                 );
                             }
@@ -3130,12 +4082,42 @@ fn scan_tauri_invokes_stmts(
                                     _ => context,
                                 };
                                 if let Some(init) = &d.init {
+                                    match unwrap_parens_and_await(init) {
+                                        Expression::ArrowFunctionExpression(f) => {
+                                            check_tauri_optimistic(
+                                                &f.body.statements,
+                                                lines,
+                                                aliases,
+                                                next_ctx.unwrap_or("anonymous"),
+                                                optimistic_by_cmd,
+                                            );
+                                        }
+                                        Expression::FunctionExpression(f) => {
+                                            if let Some(body) = &f.body {
+                                                let name = f
+                                                    .id
+                                                    .as_ref()
+                                                    .map(|i| i.name.as_str())
+                                                    .or(next_ctx)
+                                                    .unwrap_or("anonymous");
+                                                check_tauri_optimistic(
+                                                    &body.statements,
+                                                    lines,
+                                                    aliases,
+                                                    name,
+                                                    optimistic_by_cmd,
+                                                );
+                                            }
+                                        }
+                                        _ => {}
+                                    }
                                     scan_tauri_invokes_expr(
                                         init,
                                         lines,
                                         aliases,
                                         next_ctx,
                                         invokes,
+                                        optimistic_by_cmd,
                                         not_mapped,
                                     );
                                 }
@@ -3156,6 +4138,7 @@ fn scan_tauri_invokes_expr(
     aliases: &JsFileAliases,
     context: Option<&str>,
     invokes: &mut BTreeMap<String, Vec<TauriInvoke>>,
+    optimistic_by_cmd: &mut BTreeMap<String, Vec<IrStmt>>,
     not_mapped: &mut Vec<NotMappedSurface>,
 ) {
     match unwrap_parens_and_await(expr) {
@@ -3185,7 +4168,15 @@ fn scan_tauri_invokes_expr(
             }
             for arg in &call.arguments {
                 if let Some(e) = arg.as_expression() {
-                    scan_tauri_invokes_expr(e, lines, aliases, context, invokes, not_mapped);
+                    scan_tauri_invokes_expr(
+                        e,
+                        lines,
+                        aliases,
+                        context,
+                        invokes,
+                        optimistic_by_cmd,
+                        not_mapped,
+                    );
                 }
             }
         }
@@ -3193,41 +4184,121 @@ fn scan_tauri_invokes_expr(
             if let ChainElement::CallExpression(call) = &ch.expression {
                 for arg in &call.arguments {
                     if let Some(e) = arg.as_expression() {
-                        scan_tauri_invokes_expr(e, lines, aliases, context, invokes, not_mapped);
+                        scan_tauri_invokes_expr(
+                            e,
+                            lines,
+                            aliases,
+                            context,
+                            invokes,
+                            optimistic_by_cmd,
+                            not_mapped,
+                        );
                     }
                 }
             }
         }
         Expression::ArrowFunctionExpression(f) => {
-            scan_tauri_invokes_stmts(&f.body.statements, lines, aliases, context, invokes, not_mapped);
+            scan_tauri_invokes_stmts(
+                &f.body.statements,
+                lines,
+                aliases,
+                context,
+                invokes,
+                optimistic_by_cmd,
+                not_mapped,
+            );
         }
         Expression::FunctionExpression(f) => {
             if let Some(b) = &f.body {
-                scan_tauri_invokes_stmts(&b.statements, lines, aliases, context, invokes, not_mapped);
+                scan_tauri_invokes_stmts(
+                    &b.statements,
+                    lines,
+                    aliases,
+                    context,
+                    invokes,
+                    optimistic_by_cmd,
+                    not_mapped,
+                );
             }
         }
         Expression::ObjectExpression(obj) => {
             for prop in &obj.properties {
                 if let ObjectPropertyKind::ObjectProperty(p) = prop {
-                    scan_tauri_invokes_expr(&p.value, lines, aliases, context, invokes, not_mapped);
+                    scan_tauri_invokes_expr(
+                        &p.value,
+                        lines,
+                        aliases,
+                        context,
+                        invokes,
+                        optimistic_by_cmd,
+                        not_mapped,
+                    );
                 }
             }
         }
         Expression::JSXElement(el) => {
-            scan_tauri_jsx_element(el, lines, aliases, context, invokes, not_mapped);
+            scan_tauri_jsx_element(
+                el,
+                lines,
+                aliases,
+                context,
+                invokes,
+                optimistic_by_cmd,
+                not_mapped,
+            );
         }
         Expression::JSXFragment(frag) => {
             for child in &frag.children {
-                scan_tauri_jsx_child(child, lines, aliases, context, invokes, not_mapped);
+                scan_tauri_jsx_child(
+                    child,
+                    lines,
+                    aliases,
+                    context,
+                    invokes,
+                    optimistic_by_cmd,
+                    not_mapped,
+                );
             }
         }
         Expression::ConditionalExpression(c) => {
-            scan_tauri_invokes_expr(&c.consequent, lines, aliases, context, invokes, not_mapped);
-            scan_tauri_invokes_expr(&c.alternate, lines, aliases, context, invokes, not_mapped);
+            scan_tauri_invokes_expr(
+                &c.consequent,
+                lines,
+                aliases,
+                context,
+                invokes,
+                optimistic_by_cmd,
+                not_mapped,
+            );
+            scan_tauri_invokes_expr(
+                &c.alternate,
+                lines,
+                aliases,
+                context,
+                invokes,
+                optimistic_by_cmd,
+                not_mapped,
+            );
         }
         Expression::LogicalExpression(l) => {
-            scan_tauri_invokes_expr(&l.left, lines, aliases, context, invokes, not_mapped);
-            scan_tauri_invokes_expr(&l.right, lines, aliases, context, invokes, not_mapped);
+            scan_tauri_invokes_expr(
+                &l.left,
+                lines,
+                aliases,
+                context,
+                invokes,
+                optimistic_by_cmd,
+                not_mapped,
+            );
+            scan_tauri_invokes_expr(
+                &l.right,
+                lines,
+                aliases,
+                context,
+                invokes,
+                optimistic_by_cmd,
+                not_mapped,
+            );
         }
         _ => {}
     }
@@ -3239,6 +4310,7 @@ fn scan_tauri_jsx_element(
     aliases: &JsFileAliases,
     context: Option<&str>,
     invokes: &mut BTreeMap<String, Vec<TauriInvoke>>,
+    optimistic_by_cmd: &mut BTreeMap<String, Vec<IrStmt>>,
     not_mapped: &mut Vec<NotMappedSurface>,
 ) {
     let elem_name = match &el.opening_element.name {
@@ -3260,11 +4332,27 @@ fn scan_tauri_jsx_element(
             && let Some(JSXAttributeValue::ExpressionContainer(ec)) = &a.value
             && let Some(e) = ec.expression.as_expression()
         {
-            scan_tauri_invokes_expr(e, lines, aliases, next_ctx, invokes, not_mapped);
+            scan_tauri_invokes_expr(
+                e,
+                lines,
+                aliases,
+                next_ctx,
+                invokes,
+                optimistic_by_cmd,
+                not_mapped,
+            );
         }
     }
     for child in &el.children {
-        scan_tauri_jsx_child(child, lines, aliases, context, invokes, not_mapped);
+        scan_tauri_jsx_child(
+            child,
+            lines,
+            aliases,
+            context,
+            invokes,
+            optimistic_by_cmd,
+            not_mapped,
+        );
     }
 }
 
@@ -3274,20 +4362,45 @@ fn scan_tauri_jsx_child(
     aliases: &JsFileAliases,
     context: Option<&str>,
     invokes: &mut BTreeMap<String, Vec<TauriInvoke>>,
+    optimistic_by_cmd: &mut BTreeMap<String, Vec<IrStmt>>,
     not_mapped: &mut Vec<NotMappedSurface>,
 ) {
     match child {
         oxc_ast::ast::JSXChild::ExpressionContainer(ec) => {
             if let Some(e) = ec.expression.as_expression() {
-                scan_tauri_invokes_expr(e, lines, aliases, context, invokes, not_mapped);
+                scan_tauri_invokes_expr(
+                    e,
+                    lines,
+                    aliases,
+                    context,
+                    invokes,
+                    optimistic_by_cmd,
+                    not_mapped,
+                );
             }
         }
         oxc_ast::ast::JSXChild::Element(sub) => {
-            scan_tauri_jsx_element(sub, lines, aliases, context, invokes, not_mapped);
+            scan_tauri_jsx_element(
+                sub,
+                lines,
+                aliases,
+                context,
+                invokes,
+                optimistic_by_cmd,
+                not_mapped,
+            );
         }
         oxc_ast::ast::JSXChild::Fragment(sub) => {
             for c in &sub.children {
-                scan_tauri_jsx_child(c, lines, aliases, context, invokes, not_mapped);
+                scan_tauri_jsx_child(
+                    c,
+                    lines,
+                    aliases,
+                    context,
+                    invokes,
+                    optimistic_by_cmd,
+                    not_mapped,
+                );
             }
         }
         _ => {}

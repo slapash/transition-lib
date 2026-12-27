@@ -93,8 +93,14 @@ pub fn audit_library(lib: &TransitionLibrary) -> AuditReport {
     let mut findings: Vec<AuditFinding> = Vec::new();
     let mut seen_keys: BTreeSet<(String, String, String)> = BTreeSet::new();
 
-    // Shared-state writers: `state:<mod>:<var>` -> set of `(action, evidence)`
-    let mut state_writers: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    // Shared-state access: `state:<mod>:<var>` -> writers/readers/clearers mapped by action -> evidence
+    #[derive(Default)]
+    struct StateAccess {
+        writers: BTreeMap<String, Vec<String>>,
+        readers: BTreeMap<String, Vec<String>>,
+        clearers: BTreeMap<String, Vec<String>>,
+    }
+    let mut state_access: BTreeMap<String, StateAccess> = BTreeMap::new();
 
     let mut push_unique = |mut f: AuditFinding| {
         f.evidence = f
@@ -164,14 +170,84 @@ pub fn audit_library(lib: &TransitionLibrary) -> AuditReport {
                     has_mutating_effect = true;
                 }
 
-                // Collect shared-state writers (`state:<module>:<var>`)
+                // Collect shared-state writers, readers, and clearers (`state:<module>:<var>`)
                 if eff.op == EffectOp::StateChange && eff.target.starts_with("state:") {
-                    state_writers
-                        .entry(eff.target.clone())
-                        .or_default()
-                        .entry(action.action.clone())
-                        .or_default()
-                        .extend(eff.evidence.iter().cloned());
+                    let detail = eff.detail.as_deref().unwrap_or("");
+                    let entry = state_access.entry(eff.target.clone()).or_default();
+                    if detail.starts_with("read ") {
+                        entry
+                            .readers
+                            .entry(action.action.clone())
+                            .or_default()
+                            .extend(eff.evidence.iter().cloned());
+                    } else {
+                        entry
+                            .writers
+                            .entry(action.action.clone())
+                            .or_default()
+                            .extend(eff.evidence.iter().cloned());
+                        if detail.starts_with("clear ")
+                            || detail.contains(".delete")
+                            || detail.contains(".clear")
+                        {
+                            entry
+                                .clearers
+                                .entry(action.action.clone())
+                                .or_default()
+                                .extend(eff.evidence.iter().cloned());
+                        }
+                    }
+                }
+
+                // TS104: State mutation before early-return guard / fallible I/O
+                if eff.target.starts_with("pattern:mutate_before_guard:") {
+                    push_unique(AuditFinding {
+                        rule_id: "TS104".into(),
+                        rule_name: "MUTATE_BEFORE_GUARD".into(),
+                        severity: AuditSeverity::High,
+                        action: action.action.clone(),
+                        message: format!(
+                            "State mutation precedes an early-return guard or fallible operation ({}) in branch '{}'.",
+                            eff.detail.as_deref().unwrap_or(&eff.target),
+                            branch.id
+                        ),
+                        evidence: eff.evidence.clone(),
+                        remediation: "Evaluate all early-return guards and complete fallible I/O before mutating in-memory or on-disk state.".into(),
+                    });
+                }
+
+                // TS201: Unsettled timeout kill risking serial queue deadlock
+                if eff.target.starts_with("pattern:unsettled_timeout_kill:") {
+                    push_unique(AuditFinding {
+                        rule_id: "TS201".into(),
+                        rule_name: "UNSETTLED_TIMEOUT_KILL".into(),
+                        severity: AuditSeverity::High,
+                        action: action.action.clone(),
+                        message: format!(
+                            "Timeout kill handler does not guarantee SIGKILL escalation, stdio cleanup, and Promise settlement ({}) in branch '{}'.",
+                            eff.detail.as_deref().unwrap_or(&eff.target),
+                            branch.id
+                        ),
+                        evidence: eff.evidence.clone(),
+                        remediation: "Escalate SIGTERM to SIGKILL, close stdio pipes, and settle the Promise on timeout so serial queues cannot deadlock.".into(),
+                    });
+                }
+
+                // TS202: Optimistic UI mutation without catch/rollback
+                if eff.target.starts_with("pattern:optimistic_no_catch:") {
+                    push_unique(AuditFinding {
+                        rule_id: "TS202".into(),
+                        rule_name: "OPTIMISTIC_UI_NO_ROLLBACK".into(),
+                        severity: AuditSeverity::High,
+                        action: action.action.clone(),
+                        message: format!(
+                            "Optimistic UI/route state mutation invokes async IPC/network without catch/rollback ({}) in branch '{}'.",
+                            eff.detail.as_deref().unwrap_or(&eff.target),
+                            branch.id
+                        ),
+                        evidence: eff.evidence.clone(),
+                        remediation: "Wrap async IPC/network invokes in try/catch and roll back optimistic UI/route state on rejection.".into(),
+                    });
                 }
 
                 // TLIB002: Delete followed by Create/Update on the same target
@@ -220,8 +296,11 @@ pub fn audit_library(lib: &TransitionLibrary) -> AuditReport {
                     });
                 }
 
-                // TLIB001: Unguarded irreversible effect
-                if eff.reversible == Reversibility::No && unguarded {
+                // TLIB001: Unguarded irreversible effect (skip synthetic pattern:* markers handled by TS104/TS201/TS202)
+                if eff.reversible == Reversibility::No
+                    && unguarded
+                    && !eff.target.starts_with("pattern:")
+                {
                     push_unique(AuditFinding {
                         rule_id: "TLIB001".into(),
                         rule_name: "UNGUARDED_IRREVERSIBLE".into(),
@@ -288,32 +367,128 @@ pub fn audit_library(lib: &TransitionLibrary) -> AuditReport {
         }
     }
 
-    // TLIB007: Shared-state contention (2+ distinct actions mutating the same module-level state)
+    // Shared-state rules: TS101 (>=4 writers), TLIB007 (2..=3 writers), TS102 (asymmetric flag), TS103 (blind overwrite)
     let mut shared_state_hotspots = 0usize;
-    for (state_target, writers) in &state_writers {
-        if writers.len() >= 2 {
+    for (state_target, access) in &state_access {
+        let writer_names: Vec<String> = access.writers.keys().cloned().collect();
+        let writer_evs: Vec<String> = access
+            .writers
+            .values()
+            .flat_map(|v| v.iter().cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        if access.writers.len() >= 4 {
             shared_state_hotspots += 1;
-            let action_names: Vec<String> = writers.keys().cloned().collect();
-            let evs: Vec<String> = writers
+            let severity = if access.writers.len() >= 5 {
+                AuditSeverity::High
+            } else {
+                AuditSeverity::Medium
+            };
+            push_unique(AuditFinding {
+                rule_id: "TS101".into(),
+                rule_name: "SPAGHETTI_STATE_HUB".into(),
+                severity,
+                action: writer_names.join(", "),
+                message: format!(
+                    "Shared mutable state '{}' is written by {} distinct actions ({}); state transitions are fragmented across too many handlers.",
+                    state_target,
+                    writer_names.len(),
+                    writer_names.join(", ")
+                ),
+                evidence: writer_evs,
+                remediation: "Extract this shared state into a dedicated reducer/FSM module owning all transitions.".into(),
+            });
+        } else if access.writers.len() >= 2 {
+            shared_state_hotspots += 1;
+            push_unique(AuditFinding {
+                rule_id: "TLIB007".into(),
+                rule_name: "SHARED_STATE_CONTENTION".into(),
+                severity: AuditSeverity::Medium,
+                action: writer_names.join(", "),
+                message: format!(
+                    "Shared mutable state '{}' is written by {} distinct actions ({}); verify ordering, multi-window isolation, and race safety.",
+                    state_target,
+                    writer_names.len(),
+                    writer_names.join(", ")
+                ),
+                evidence: writer_evs,
+                remediation: "Consolidate writes through a single state reducer/lock or verify that concurrent/interleaved invocations cannot clobber each other.".into(),
+            });
+        }
+
+        // TS102: Asymmetric state flag (written and read, never cleared)
+        if !access.writers.is_empty() && !access.readers.is_empty() && access.clearers.is_empty() {
+            let all_actions: Vec<String> = access
+                .writers
+                .keys()
+                .chain(access.readers.keys())
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let evs: Vec<String> = access
+                .writers
                 .values()
+                .chain(access.readers.values())
                 .flat_map(|v| v.iter().cloned())
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
             push_unique(AuditFinding {
-                rule_id: "TLIB007".into(),
-                rule_name: "SHARED_STATE_CONTENTION".into(),
+                rule_id: "TS102".into(),
+                rule_name: "ASYMMETRIC_STATE_FLAG".into(),
                 severity: AuditSeverity::Medium,
-                action: action_names.join(", "),
+                action: all_actions.join(", "),
                 message: format!(
-                    "Shared mutable state '{}' is written by {} distinct actions ({}); verify ordering, multi-window isolation, and race safety.",
+                    "Shared state '{}' is written ({}) and read ({}), but no action clears/resets it.",
                     state_target,
-                    action_names.len(),
-                    action_names.join(", ")
+                    writer_names.join(", "),
+                    access
+                        .readers
+                        .keys()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
                 evidence: evs,
-                remediation: "Consolidate writes through a single state reducer/lock or verify that concurrent/interleaved invocations cannot clobber each other.".into(),
+                remediation: "Ensure terminal, cancel, and completion transitions explicitly clear/reset this state.".into(),
             });
+        }
+
+        // TS103: Blind state overwrite (2+ writers, at least one writes without reading first)
+        if access.writers.len() >= 2 {
+            let blind_writers: Vec<String> = access
+                .writers
+                .keys()
+                .filter(|w| !access.readers.contains_key(*w))
+                .cloned()
+                .collect();
+            if !blind_writers.is_empty() {
+                let evs: Vec<String> = blind_writers
+                    .iter()
+                    .filter_map(|w| access.writers.get(w))
+                    .flat_map(|v| v.iter().cloned())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                push_unique(AuditFinding {
+                    rule_id: "TS103".into(),
+                    rule_name: "BLIND_STATE_OVERWRITE".into(),
+                    severity: AuditSeverity::Medium,
+                    action: blind_writers.join(", "),
+                    message: format!(
+                        "Shared state '{}' has {} writers and {} write(s) without reading existing state first ({}).",
+                        state_target,
+                        access.writers.len(),
+                        blind_writers.len(),
+                        blind_writers.join(", ")
+                    ),
+                    evidence: evs,
+                    remediation: "Merge or compare existing state before overwriting, or isolate state per window/session.".into(),
+                });
+            }
         }
     }
 

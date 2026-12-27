@@ -7,6 +7,7 @@ pub mod compose;
 pub mod diff;
 pub mod frontend;
 pub mod frontends;
+pub mod graph;
 pub mod graphql;
 pub mod hash;
 pub mod ir;
