@@ -246,6 +246,26 @@ enum Command {
     Frontends,
 }
 
+fn write_file_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "out".into());
+    let tmp = path.with_file_name(format!(".{file_name}.tmp.{pid}"));
+    fs::write(&tmp, content)?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let registry = FrontendRegistry::default();
@@ -289,10 +309,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             if let Some(path) = out {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::write(path, rendered)?;
+                write_file_atomic(&path, &rendered)?;
             } else {
                 print!("{rendered}");
             }
@@ -448,12 +465,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             if let Some(out_path) = out {
-                if let Some(parent) = out_path.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::write(out_path, rendered)?;
+                write_file_atomic(&out_path, &rendered)?;
             } else {
                 print!("{rendered}");
             }
@@ -493,12 +505,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             if let Some(out_path) = out {
-                if let Some(parent) = out_path.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::write(out_path, rendered)?;
+                write_file_atomic(&out_path, &rendered)?;
             } else {
                 print!("{rendered}");
             }

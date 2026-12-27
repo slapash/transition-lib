@@ -806,6 +806,33 @@ fn lower_rust_body(
         }
 
         // 2. Filesystem writes / renames / deletes / dirs
+        if code.contains("write_file_atomic(") {
+            out.push(IrStmt::Emit(Effect {
+                op: EffectOp::Create,
+                target: "fs:<parent_dir>".into(),
+                reversible: Reversibility::Yes,
+                timing: Timing::immediate(),
+                evidence: vec![ev.clone()],
+                scope: Scope::Single,
+                detail: Some("ensure parent directories exist before atomic write".into()),
+                expires: None,
+            }));
+            out.push(IrStmt::Emit(Effect {
+                op: EffectOp::Update,
+                target: "fs:<out_path>".into(),
+                reversible: Reversibility::No,
+                timing: Timing {
+                    atomicity: Some(Atomicity::Atomic),
+                    ..Timing::immediate()
+                },
+                evidence: vec![ev],
+                scope: Scope::Single,
+                detail: Some("atomic temp-file write + rename into place".into()),
+                expires: None,
+            }));
+            i += 1;
+            continue;
+        }
         if code.contains("fs::write(") || code.contains("File::create(") {
             out.push(IrStmt::Emit(Effect {
                 op: EffectOp::Update,

@@ -1,7 +1,7 @@
 {
   "dsl_version": "0.1",
   "app": "trans-state",
-  "commit": "d72ccd5",
+  "commit": "7c9eac0",
   "frontends": [
     "rust"
   ],
@@ -15,14 +15,14 @@
     "total_unknowns": 0
   },
   "source_hashes": {
-    "src/main.rs": "33d520cff3be652c1b7db28d51d09db5c4793475b7a946f82f38c4e151573f7f",
+    "src/main.rs": "dc74c77b77c4b2c95086dd4dc6adeb8603092619055cfdb1f7571cf1b09aa101",
     "src/serve.rs": "93189927f72eae141fcddb9d9cd77936ab55657a4024015f1724b2f16b7ee56a"
   },
   "actions": [
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "cli.trans-state.audit",
       "status": "MAPPED",
       "triggers": [
@@ -45,7 +45,7 @@
             {
               "predicate": "cli.arg_provided",
               "value": true,
-              "evidence": "src/main.rs:450",
+              "evidence": "src/main.rs:467",
               "raw_expr": "--out <path> provided"
             }
           ],
@@ -58,10 +58,10 @@
                 "when": "immediate"
               },
               "evidence": [
-                "src/main.rs:454"
+                "src/main.rs:468"
               ],
               "scope": "single",
-              "detail": "create parent directories via std::fs::create_dir_all"
+              "detail": "ensure parent directories exist before atomic write"
             },
             {
               "op": "UPDATE",
@@ -69,18 +69,18 @@
               "reversible": "no",
               "timing": {
                 "when": "immediate",
-                "atomicity": "non_transactional_side_effect"
+                "atomicity": "atomic"
               },
               "evidence": [
-                "src/main.rs:456"
+                "src/main.rs:468"
               ],
               "scope": "single",
-              "detail": "write/overwrite file via std::fs::write (no overwrite prompt)"
+              "detail": "atomic temp-file write + rename into place"
             }
           ],
           "outcome": "mutated",
           "evidence": [
-            "src/main.rs:456"
+            "src/main.rs:468"
           ]
         },
         {
@@ -89,7 +89,7 @@
             {
               "predicate": "cli.arg_provided",
               "value": false,
-              "evidence": "src/main.rs:450",
+              "evidence": "src/main.rs:467",
               "raw_expr": "--out omitted (stdout only)"
             }
           ],
@@ -103,7 +103,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "cli.trans-state.before",
       "status": "MAPPED",
       "triggers": [
@@ -133,7 +133,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "cli.trans-state.before_cmd",
       "status": "MAPPED",
       "triggers": [
@@ -163,7 +163,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "cli.trans-state.diff",
       "status": "MAPPED",
       "triggers": [
@@ -193,7 +193,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "cli.trans-state.extract",
       "status": "MAPPED",
       "triggers": [
@@ -216,7 +216,7 @@
             {
               "predicate": "cli.arg_provided",
               "value": true,
-              "evidence": "src/main.rs:291",
+              "evidence": "src/main.rs:311",
               "raw_expr": "--out <path> provided"
             }
           ],
@@ -229,10 +229,10 @@
                 "when": "immediate"
               },
               "evidence": [
-                "src/main.rs:293"
+                "src/main.rs:312"
               ],
               "scope": "single",
-              "detail": "create parent directories via std::fs::create_dir_all"
+              "detail": "ensure parent directories exist before atomic write"
             },
             {
               "op": "UPDATE",
@@ -240,18 +240,18 @@
               "reversible": "no",
               "timing": {
                 "when": "immediate",
-                "atomicity": "non_transactional_side_effect"
+                "atomicity": "atomic"
               },
               "evidence": [
-                "src/main.rs:295"
+                "src/main.rs:312"
               ],
               "scope": "single",
-              "detail": "write/overwrite file via std::fs::write (no overwrite prompt)"
+              "detail": "atomic temp-file write + rename into place"
             }
           ],
           "outcome": "mutated",
           "evidence": [
-            "src/main.rs:295"
+            "src/main.rs:312"
           ]
         },
         {
@@ -260,7 +260,7 @@
             {
               "predicate": "cli.arg_provided",
               "value": false,
-              "evidence": "src/main.rs:291",
+              "evidence": "src/main.rs:311",
               "raw_expr": "--out omitted (stdout only)"
             }
           ],
@@ -274,7 +274,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "cli.trans-state.frontends",
       "status": "MAPPED",
       "triggers": [
@@ -304,7 +304,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "cli.trans-state.graph",
       "status": "MAPPED",
       "triggers": [
@@ -327,7 +327,7 @@
             {
               "predicate": "cli.arg_provided",
               "value": true,
-              "evidence": "src/main.rs:495",
+              "evidence": "src/main.rs:507",
               "raw_expr": "--out <path> provided"
             }
           ],
@@ -340,10 +340,10 @@
                 "when": "immediate"
               },
               "evidence": [
-                "src/main.rs:499"
+                "src/main.rs:508"
               ],
               "scope": "single",
-              "detail": "create parent directories via std::fs::create_dir_all"
+              "detail": "ensure parent directories exist before atomic write"
             },
             {
               "op": "UPDATE",
@@ -351,18 +351,18 @@
               "reversible": "no",
               "timing": {
                 "when": "immediate",
-                "atomicity": "non_transactional_side_effect"
+                "atomicity": "atomic"
               },
               "evidence": [
-                "src/main.rs:501"
+                "src/main.rs:508"
               ],
               "scope": "single",
-              "detail": "write/overwrite file via std::fs::write (no overwrite prompt)"
+              "detail": "atomic temp-file write + rename into place"
             }
           ],
           "outcome": "mutated",
           "evidence": [
-            "src/main.rs:501"
+            "src/main.rs:508"
           ]
         },
         {
@@ -371,7 +371,7 @@
             {
               "predicate": "cli.arg_provided",
               "value": false,
-              "evidence": "src/main.rs:495",
+              "evidence": "src/main.rs:507",
               "raw_expr": "--out omitted (stdout only)"
             }
           ],
@@ -385,7 +385,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "cli.trans-state.graphql",
       "status": "MAPPED",
       "triggers": [
@@ -415,7 +415,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "cli.trans-state.mcp",
       "status": "MAPPED",
       "triggers": [
@@ -445,7 +445,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "cli.trans-state.resolve",
       "status": "MAPPED",
       "triggers": [
@@ -475,7 +475,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "cli.trans-state.serve",
       "status": "MAPPED",
       "triggers": [
@@ -506,7 +506,7 @@
                 "cancellable_by": "proc:signal/SIGTERM"
               },
               "evidence": [
-                "src/main.rs:513",
+                "src/main.rs:520",
                 "src/serve.rs:118"
               ],
               "scope": "global",
@@ -515,7 +515,7 @@
           ],
           "outcome": "mutated",
           "evidence": [
-            "src/main.rs:513"
+            "src/main.rs:520"
           ]
         }
       ],
@@ -524,7 +524,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "cli.trans-state.verify_hashes",
       "status": "MAPPED",
       "triggers": [
@@ -554,7 +554,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "http.get_graphql_sdl",
       "status": "MAPPED",
       "triggers": [
@@ -584,7 +584,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "http.get_health",
       "status": "MAPPED",
       "triggers": [
@@ -614,7 +614,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "http.get_v1_apps",
       "status": "MAPPED",
       "triggers": [
@@ -644,7 +644,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "http.post_graphql",
       "status": "MAPPED",
       "triggers": [
@@ -711,7 +711,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "http.post_v1_before",
       "status": "MAPPED",
       "triggers": [
@@ -778,7 +778,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "http.post_v1_before_command",
       "status": "MAPPED",
       "triggers": [
@@ -845,7 +845,7 @@
     {
       "dsl_version": "0.1",
       "app": "trans-state",
-      "commit": "d72ccd5",
+      "commit": "7c9eac0",
       "action": "http.post_v1_resolve",
       "status": "MAPPED",
       "triggers": [
