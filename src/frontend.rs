@@ -4,7 +4,7 @@
 //! `LanguageFrontend` and registering it in `FrontendRegistry`. The IR walker,
 //! DSL schema, YAML/JSON emitter, and query engine remain completely unchanged.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::frontends::c_cli::CCliFrontend;
@@ -90,6 +90,7 @@ pub type OversizeHandler = fn(&BTreeMap<PathBuf, u64>, u64) -> bool;
 pub struct FrontendRegistry {
     frontends: Vec<Box<dyn LanguageFrontend>>,
     limit: FileLimit,
+    allow_oversized: BTreeSet<PathBuf>,
     on_skipped: Option<OversizeHandler>,
 }
 
@@ -119,12 +120,21 @@ impl FrontendRegistry {
         Self {
             frontends: Vec::new(),
             limit: FileLimit::default(),
+            allow_oversized: BTreeSet::new(),
             on_skipped: None,
         }
     }
 
     pub fn set_file_limit(&mut self, limit: FileLimit) {
         self.limit = limit;
+    }
+
+    /// Raise the size limit to `MAX_FILE_BYTES` for only these repo-relative paths.
+    pub fn set_allow_oversized<I>(&mut self, paths: I)
+    where
+        I: IntoIterator<Item = PathBuf>,
+    {
+        self.allow_oversized = paths.into_iter().collect();
     }
 
     pub fn on_skipped(&mut self, callback: OversizeHandler) {
@@ -178,11 +188,14 @@ impl FrontendRegistry {
                 let Ok(meta) = path.metadata() else {
                     return false;
                 };
-                if meta.len() > limit {
-                    skipped.insert(
-                        path.strip_prefix(repo_root).unwrap_or(path).to_owned(),
-                        meta.len(),
-                    );
+                let rel = path.strip_prefix(repo_root).unwrap_or(path);
+                let effective_limit = if self.allow_oversized.contains(rel) {
+                    MAX_FILE_BYTES
+                } else {
+                    limit
+                };
+                if meta.len() > effective_limit {
+                    skipped.insert(rel.to_owned(), meta.len());
                 }
                 true
             });

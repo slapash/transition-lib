@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -11,10 +11,11 @@ use crate::audit::{audit_library, format_audit_sarif, format_audit_text};
 use crate::cli_bind::before_command;
 use crate::compose::ServiceIndex;
 use crate::extract_repo_with_registry;
-use crate::frontend::{FileLimit, FrontendRegistry};
+use crate::frontend::{FileLimit, FrontendRegistry, MAX_FILE_BYTES};
 use crate::graph::{
     build_transition_graph, format_graph_dot, format_graph_json, format_graph_mermaid,
 };
+use crate::schema::{SIZE_LIMIT_KIND, TransitionLibrary};
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -40,6 +41,17 @@ fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
 fn tool_ok(text: String) -> Value {
     json!({
         "content": [{ "type": "text", "text": text }],
+        "isError": false
+    })
+}
+
+fn tool_ok_with_followup(text: String, followup: Option<String>) -> Value {
+    let mut content = vec![json!({ "type": "text", "text": text })];
+    if let Some(msg) = followup {
+        content.push(json!({ "type": "text", "text": msg }));
+    }
+    json!({
+        "content": content,
         "isError": false
     })
 }
@@ -77,6 +89,11 @@ fn tools_list_result() -> Value {
                         "max_file_bytes": {
                             "type": "string",
                             "description": "Optional GUI/JS source size limit in bytes (integer string like '1048576' or 'max' for 16 MiB; default 524288)."
+                        },
+                        "include_oversized": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional list of repo-relative file paths to allow up to 16 MiB while keeping the default size limit for all other files."
                         }
                     },
                     "required": ["repo"]
@@ -105,6 +122,11 @@ fn tools_list_result() -> Value {
                         "max_file_bytes": {
                             "type": "string",
                             "description": "Optional GUI/JS source size limit in bytes (integer string like '1048576' or 'max' for 16 MiB; default 524288)."
+                        },
+                        "include_oversized": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional list of repo-relative file paths to allow up to 16 MiB while keeping the default size limit for all other files."
                         }
                     },
                     "required": ["repo"]
@@ -158,6 +180,81 @@ fn parse_mcp_file_limit(args: &Value) -> Result<Option<FileLimit>, String> {
     }
 }
 
+fn parse_mcp_include_oversized(args: &Value) -> Result<Vec<PathBuf>, String> {
+    match args.get("include_oversized") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err("invalid include_oversized: expected an array of relative path strings".to_string());
+                };
+                out.push(PathBuf::from(s));
+            }
+            Ok(out)
+        }
+        Some(_) => Err("invalid include_oversized: expected an array of relative path strings".to_string()),
+    }
+}
+
+fn oversized_retry_followup(
+    tool_name: &str,
+    repo: &str,
+    frontend: Option<&str>,
+    format: &str,
+    lib: &TransitionLibrary,
+) -> Option<String> {
+    let mut eligible: Vec<(&str, u64)> = Vec::new();
+    let mut too_large: Vec<(&str, u64)> = Vec::new();
+    for nm in &lib.not_mapped {
+        if nm.kind != SIZE_LIMIT_KIND {
+            continue;
+        }
+        // Parse byte size from "Skipped during GUI/JS discovery: <N> bytes (limit: <L> bytes)"
+        let bytes = nm
+            .reason
+            .split_once(": ")
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(0);
+        if bytes > MAX_FILE_BYTES {
+            too_large.push((nm.selector.as_str(), bytes));
+        } else {
+            eligible.push((nm.selector.as_str(), bytes));
+        }
+    }
+    if eligible.is_empty() {
+        return None;
+    }
+    let max_mib = MAX_FILE_BYTES / (1024 * 1024);
+    let paths: Vec<&str> = eligible.iter().map(|(p, _)| *p).collect();
+    let mut retry_args = json!({
+        "repo": repo,
+        "format": format,
+        "include_oversized": paths,
+    });
+    if let Some(fe) = frontend {
+        retry_args["frontend"] = json!(fe);
+    }
+    let mut msg = format!(
+        "Coverage notice: {} file(s) were skipped because they exceeded the file size limit (eligible for retry up to {max_mib} MiB):\n",
+        eligible.len()
+    );
+    for (p, bytes) in &eligible {
+        msg.push_str(&format!("  - {p} ({bytes} bytes)\n"));
+    }
+    for (p, bytes) in &too_large {
+        msg.push_str(&format!(
+            "  - {p} ({bytes} bytes; exceeds {max_mib} MiB hard maximum)\n"
+        ));
+    }
+    msg.push_str(&format!(
+        "\nAsk the user whether to rerun with ONLY these skipped file(s) raised to {max_mib} MiB (keeping the default limit on all other files) by calling `{tool_name}` with:\n{}",
+        serde_json::to_string(&retry_args).unwrap_or_default()
+    ));
+    Some(msg)
+}
+
 fn call_tool(name: &str, args: &Value, registry: &FrontendRegistry) -> Value {
     match name {
         "trans_state_audit" => {
@@ -166,14 +263,25 @@ fn call_tool(name: &str, args: &Value, registry: &FrontendRegistry) -> Value {
             };
             let frontend = args.get("frontend").and_then(Value::as_str);
             let format = args.get("format").and_then(Value::as_str).unwrap_or("json");
-            let custom_reg = match parse_mcp_file_limit(args) {
-                Ok(Some(limit)) => {
-                    let mut r = FrontendRegistry::default();
-                    r.set_file_limit(limit);
-                    Some(r)
-                }
-                Ok(None) => None,
+            let limit = match parse_mcp_file_limit(args) {
+                Ok(v) => v,
                 Err(e) => return tool_err(e),
+            };
+            let include_oversized = match parse_mcp_include_oversized(args) {
+                Ok(v) => v,
+                Err(e) => return tool_err(e),
+            };
+            let custom_reg = if limit.is_some() || !include_oversized.is_empty() {
+                let mut r = FrontendRegistry::default();
+                if let Some(lim) = limit {
+                    r.set_file_limit(lim);
+                }
+                if !include_oversized.is_empty() {
+                    r.set_allow_oversized(include_oversized);
+                }
+                Some(r)
+            } else {
+                None
             };
             let active_registry = custom_reg.as_ref().unwrap_or(registry);
             let lib =
@@ -181,6 +289,7 @@ fn call_tool(name: &str, args: &Value, registry: &FrontendRegistry) -> Value {
                     Ok(lib) => lib,
                     Err(e) => return tool_err(format!("failed to extract repo '{repo}': {e}")),
                 };
+            let followup = oversized_retry_followup("trans_state_audit", repo, frontend, format, &lib);
             let report = audit_library(&lib);
             let text = match format {
                 "json" => match serde_json::to_string_pretty(&report) {
@@ -198,7 +307,7 @@ fn call_tool(name: &str, args: &Value, registry: &FrontendRegistry) -> Value {
                     ));
                 }
             };
-            tool_ok(text)
+            tool_ok_with_followup(text, followup)
         }
         "trans_state_graph" => {
             let Some(repo) = args.get("repo").and_then(Value::as_str) else {
@@ -206,14 +315,25 @@ fn call_tool(name: &str, args: &Value, registry: &FrontendRegistry) -> Value {
             };
             let frontend = args.get("frontend").and_then(Value::as_str);
             let format = args.get("format").and_then(Value::as_str).unwrap_or("json");
-            let custom_reg = match parse_mcp_file_limit(args) {
-                Ok(Some(limit)) => {
-                    let mut r = FrontendRegistry::default();
-                    r.set_file_limit(limit);
-                    Some(r)
-                }
-                Ok(None) => None,
+            let limit = match parse_mcp_file_limit(args) {
+                Ok(v) => v,
                 Err(e) => return tool_err(e),
+            };
+            let include_oversized = match parse_mcp_include_oversized(args) {
+                Ok(v) => v,
+                Err(e) => return tool_err(e),
+            };
+            let custom_reg = if limit.is_some() || !include_oversized.is_empty() {
+                let mut r = FrontendRegistry::default();
+                if let Some(lim) = limit {
+                    r.set_file_limit(lim);
+                }
+                if !include_oversized.is_empty() {
+                    r.set_allow_oversized(include_oversized);
+                }
+                Some(r)
+            } else {
+                None
             };
             let active_registry = custom_reg.as_ref().unwrap_or(registry);
             let lib =
@@ -221,6 +341,7 @@ fn call_tool(name: &str, args: &Value, registry: &FrontendRegistry) -> Value {
                     Ok(lib) => lib,
                     Err(e) => return tool_err(format!("failed to extract repo '{repo}': {e}")),
                 };
+            let followup = oversized_retry_followup("trans_state_graph", repo, frontend, format, &lib);
             let graph = build_transition_graph(&lib);
             let text = match format {
                 "json" => match serde_json::to_string_pretty(&format_graph_json(&graph)) {
@@ -235,7 +356,7 @@ fn call_tool(name: &str, args: &Value, registry: &FrontendRegistry) -> Value {
                     ));
                 }
             };
-            tool_ok(text)
+            tool_ok_with_followup(text, followup)
         }
         "trans_state_before_command" => {
             let Some(cmd) = args.get("cmd").and_then(Value::as_str) else {
@@ -476,5 +597,98 @@ mod tests {
         assert!(parse_mcp_file_limit(&json!({ "max_file_bytes": 1048576 })).unwrap().is_some());
         assert!(parse_mcp_file_limit(&json!({ "max_file_bytes": "0" })).is_err());
         assert!(parse_mcp_file_limit(&json!({ "max_file_bytes": "bogus" })).is_err());
+    }
+
+    #[test]
+    fn mcp_audit_proposes_and_honors_per_file_include_oversized() {
+        let dir = std::env::temp_dir().join(format!(
+            "trans_state_mcp_oversized_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let pad = "// ".to_string() + &"x".repeat(530 * 1024) + "\n";
+        std::fs::write(
+            dir.join("preload.js"),
+            "const { contextBridge, ipcRenderer } = require('electron');\ncontextBridge.exposeInMainWorld('api', { a: () => ipcRenderer.invoke('ch:a'), b: () => ipcRenderer.invoke('ch:b') });\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("big-a.js"),
+            format!("{pad}const {{ ipcMain }} = require('electron');\nipcMain.handle('ch:a', () => true);\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("big-b.js"),
+            format!("{pad}const {{ ipcMain }} = require('electron');\nipcMain.handle('ch:b', () => true);\n"),
+        )
+        .unwrap();
+
+        let registry = FrontendRegistry::default();
+        let repo = dir.to_string_lossy().to_string();
+
+        // 1. Default pass: both big-a.js and big-b.js are skipped, and content[1] proposes include_oversized.
+        let req1 = json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "trans_state_audit",
+                "arguments": { "repo": repo, "format": "json" }
+            }
+        });
+        let resp1 = handle_mcp_request(&req1, &registry).unwrap();
+        let content1 = resp1["result"]["content"].as_array().unwrap();
+        assert_eq!(content1.len(), 2, "expected audit JSON + interactive follow-up block");
+        let parsed1: Value = serde_json::from_str(content1[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed1["warnings"].as_array().unwrap().len(), 2);
+        let followup1 = content1[1]["text"].as_str().unwrap();
+        assert!(followup1.contains("include_oversized"));
+        assert!(followup1.contains("big-a.js") && followup1.contains("big-b.js"));
+
+        // 2. Selective pass: raise limit ONLY for big-a.js; big-b.js stays skipped.
+        let req2 = json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "trans_state_audit",
+                "arguments": {
+                    "repo": repo,
+                    "format": "json",
+                    "include_oversized": ["big-a.js"]
+                }
+            }
+        });
+        let resp2 = handle_mcp_request(&req2, &registry).unwrap();
+        let content2 = resp2["result"]["content"].as_array().unwrap();
+        assert_eq!(content2.len(), 2);
+        let parsed2: Value = serde_json::from_str(content2[0]["text"].as_str().unwrap()).unwrap();
+        let warnings2 = parsed2["warnings"].as_array().unwrap();
+        assert_eq!(warnings2.len(), 1);
+        assert!(warnings2[0].as_str().unwrap().contains("big-b.js"));
+
+        // 3. Include both skipped files: 0 warnings and no follow-up block.
+        let req3 = json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "trans_state_audit",
+                "arguments": {
+                    "repo": repo,
+                    "format": "json",
+                    "include_oversized": ["big-a.js", "big-b.js"]
+                }
+            }
+        });
+        let resp3 = handle_mcp_request(&req3, &registry).unwrap();
+        let content3 = resp3["result"]["content"].as_array().unwrap();
+        assert_eq!(content3.len(), 1, "no follow-up block once all skipped files are included");
+        let parsed3: Value = serde_json::from_str(content3[0]["text"].as_str().unwrap()).unwrap();
+        assert!(parsed3["warnings"].as_array().map_or(true, |w| w.is_empty()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
