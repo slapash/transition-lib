@@ -11,7 +11,7 @@ use crate::audit::{audit_library, format_audit_sarif, format_audit_text};
 use crate::cli_bind::before_command;
 use crate::compose::ServiceIndex;
 use crate::extract_repo_with_registry;
-use crate::frontend::FrontendRegistry;
+use crate::frontend::{FileLimit, FrontendRegistry};
 use crate::graph::{
     build_transition_graph, format_graph_dot, format_graph_json, format_graph_mermaid,
 };
@@ -73,6 +73,10 @@ fn tools_list_result() -> Value {
                             "enum": ["json", "text", "sarif"],
                             "default": "json",
                             "description": "Output format: json, text, or sarif."
+                        },
+                        "max_file_bytes": {
+                            "type": "string",
+                            "description": "Optional GUI/JS source size limit in bytes (integer string like '1048576' or 'max' for 16 MiB; default 524288)."
                         }
                     },
                     "required": ["repo"]
@@ -97,6 +101,10 @@ fn tools_list_result() -> Value {
                             "enum": ["json", "mermaid", "dot"],
                             "default": "json",
                             "description": "Output format: json, mermaid, or dot."
+                        },
+                        "max_file_bytes": {
+                            "type": "string",
+                            "description": "Optional GUI/JS source size limit in bytes (integer string like '1048576' or 'max' for 16 MiB; default 524288)."
                         }
                     },
                     "required": ["repo"]
@@ -137,6 +145,19 @@ fn tools_list_result() -> Value {
     })
 }
 
+fn parse_mcp_file_limit(args: &Value) -> Result<Option<FileLimit>, String> {
+    match args.get("max_file_bytes") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => s.parse::<FileLimit>().map(Some),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .ok_or_else(|| "invalid max_file_bytes: expected positive integer or 'max'".to_string())
+            .and_then(|v| v.to_string().parse::<FileLimit>())
+            .map(Some),
+        Some(_) => Err("invalid max_file_bytes: expected integer or 'max'".to_string()),
+    }
+}
+
 fn call_tool(name: &str, args: &Value, registry: &FrontendRegistry) -> Value {
     match name {
         "trans_state_audit" => {
@@ -145,10 +166,21 @@ fn call_tool(name: &str, args: &Value, registry: &FrontendRegistry) -> Value {
             };
             let frontend = args.get("frontend").and_then(Value::as_str);
             let format = args.get("format").and_then(Value::as_str).unwrap_or("json");
-            let lib = match extract_repo_with_registry(registry, Path::new(repo), frontend, None) {
-                Ok(lib) => lib,
-                Err(e) => return tool_err(format!("failed to extract repo '{repo}': {e}")),
+            let custom_reg = match parse_mcp_file_limit(args) {
+                Ok(Some(limit)) => {
+                    let mut r = FrontendRegistry::default();
+                    r.set_file_limit(limit);
+                    Some(r)
+                }
+                Ok(None) => None,
+                Err(e) => return tool_err(e),
             };
+            let active_registry = custom_reg.as_ref().unwrap_or(registry);
+            let lib =
+                match extract_repo_with_registry(active_registry, Path::new(repo), frontend, None) {
+                    Ok(lib) => lib,
+                    Err(e) => return tool_err(format!("failed to extract repo '{repo}': {e}")),
+                };
             let report = audit_library(&lib);
             let text = match format {
                 "json" => match serde_json::to_string_pretty(&report) {
@@ -174,10 +206,21 @@ fn call_tool(name: &str, args: &Value, registry: &FrontendRegistry) -> Value {
             };
             let frontend = args.get("frontend").and_then(Value::as_str);
             let format = args.get("format").and_then(Value::as_str).unwrap_or("json");
-            let lib = match extract_repo_with_registry(registry, Path::new(repo), frontend, None) {
-                Ok(lib) => lib,
-                Err(e) => return tool_err(format!("failed to extract repo '{repo}': {e}")),
+            let custom_reg = match parse_mcp_file_limit(args) {
+                Ok(Some(limit)) => {
+                    let mut r = FrontendRegistry::default();
+                    r.set_file_limit(limit);
+                    Some(r)
+                }
+                Ok(None) => None,
+                Err(e) => return tool_err(e),
             };
+            let active_registry = custom_reg.as_ref().unwrap_or(registry);
+            let lib =
+                match extract_repo_with_registry(active_registry, Path::new(repo), frontend, None) {
+                    Ok(lib) => lib,
+                    Err(e) => return tool_err(format!("failed to extract repo '{repo}': {e}")),
+                };
             let graph = build_transition_graph(&lib);
             let text = match format {
                 "json" => match serde_json::to_string_pretty(&format_graph_json(&graph)) {
@@ -423,5 +466,15 @@ mod tests {
             .expect("text content");
         let parsed: Value = serde_json::from_str(text).expect("valid JSON");
         assert_eq!(parsed["binary"], "ffmpeg");
+    }
+
+    #[test]
+    fn parse_mcp_file_limit_accepts_strings_numbers_and_max() {
+        assert!(parse_mcp_file_limit(&json!({})).unwrap().is_none());
+        assert!(parse_mcp_file_limit(&json!({ "max_file_bytes": "max" })).unwrap().is_some());
+        assert!(parse_mcp_file_limit(&json!({ "max_file_bytes": "1048576" })).unwrap().is_some());
+        assert!(parse_mcp_file_limit(&json!({ "max_file_bytes": 1048576 })).unwrap().is_some());
+        assert!(parse_mcp_file_limit(&json!({ "max_file_bytes": "0" })).is_err());
+        assert!(parse_mcp_file_limit(&json!({ "max_file_bytes": "bogus" })).is_err());
     }
 }

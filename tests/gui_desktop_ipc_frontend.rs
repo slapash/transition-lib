@@ -580,3 +580,56 @@ ipcMain.handle('app:connect', withSentinel(async () => {
         "expected trash effect from HOF-wrapped ipcMain.handle"
     );
 }
+
+#[test]
+fn fs_promises_writefile_emits_non_transactional_and_test_files_are_skipped() {
+    let dir = make_temp_dir("fs-promises-and-tests");
+    let _guard = TempDirGuard(dir.clone());
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"fs-promises-app","dependencies":{"electron":"^35.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.ts"),
+        r#"
+import fs from 'node:fs'
+import { ipcMain } from 'electron'
+
+ipcMain.handle('fs:write', async (_event, filePath: string, text: string) => {
+  await fs.promises.writeFile(filePath, text, 'utf8')
+  return { ok: true }
+})
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.test.ts"),
+        r#"
+import { ipcRenderer } from 'electron'
+ipcRenderer.invoke('only:in:test:file')
+"#,
+    )
+    .unwrap();
+
+    let reg = registry();
+    let lib = extract_repo_with_registry(&reg, &dir, Some("gui-desktop-ipc"), Some("fs-promises"))
+        .expect("extract");
+    let report = trans_state::audit::audit_library(&lib);
+
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "TLIB003" && f.action == "ui.ipc.fs_write"),
+        "expected TLIB003 on fs.promises.writeFile, got: {:?}",
+        report.findings
+    );
+    assert!(
+        lib.not_mapped
+            .iter()
+            .all(|nm| !nm.evidence.contains("main.test.ts")),
+        "expected *.test.ts to be skipped, got not_mapped: {:?}",
+        lib.not_mapped
+    );
+}

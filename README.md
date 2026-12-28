@@ -65,6 +65,25 @@ cargo run -- extract \
   --out manifests/my-app.transitions.json
 ```
 
+**Skipped sources.** GUI and vanilla JavaScript discovery use a **512 KiB per-file**
+limit. TransState lists skipped paths, sizes and the active limit on stderr. In an
+interactive terminal it asks once whether to retry just those files at **16 MiB**.
+Press Enter to decline. Accepting adds eligible files before analysis so cross-file
+references resolve without a second full scan. Files above 16 MiB stay excluded.
+
+Pipes, CI and MCP never wait for input. To change the limit, run the source command
+with `--max-file-bytes` (bytes from `1` to `16777216`, or `max`):
+
+```bash
+cargo run -- extract --repo . --max-file-bytes 1048576 --format json
+cargo run -- audit --repo . --max-file-bytes max --format text
+```
+
+A manifest records remaining skips under `not_mapped` with kind `source_size_limit`.
+Audit and graph reports carry these as coverage warnings, not findings. To fill a gap,
+rescan with `--repo`; `--manifest` only reads saved results. Rust callers can configure
+`FrontendRegistry::set_file_limit` and optionally handle the batch with `on_skipped`.
+
 Refresh TransState's own self-audit manifest:
 
 ```bash

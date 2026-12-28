@@ -3,7 +3,7 @@
 //! Lowers `@server.tool()` handlers in `mcp/server.py` into the same language-neutral
 //! `IrProgram` used by `JsOxcFrontend` and `walker.rs`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::frontend::LanguageFrontend;
 use crate::frontends::python::{PyFunction, PyStmt, parse_python_functions};
+use crate::frontends::python_state::{PyImportMap, PyModuleIndex};
 use crate::ir::{IrEntry, IrMutation, IrProgram, IrStmt};
 use crate::schema::{
     Atomicity, ConditionGuard, Effect, EffectOp, Outcome, Reversibility, Scope, Surface, Timing,
@@ -38,6 +39,9 @@ impl LanguageFrontend for PythonMcpFrontend {
         let src = fs::read_to_string(&full)
             .map_err(|e| format!("failed to read {}: {e}", full.display()))?;
 
+        let py_index = PyModuleIndex::build(repo_root);
+        let py_imports = PyImportMap::parse(&src, rel);
+
         let funcs = parse_python_functions(&src);
         let verify_line = src
             .lines()
@@ -62,7 +66,7 @@ impl LanguageFrontend for PythonMcpFrontend {
 
         // Lower helper `remember_place`
         if let Some(rp) = funcs.iter().find(|f| f.name == "remember_place") {
-            let lowered = lower_py_helper(rp, rel);
+            let lowered = lower_py_helper(rp, rel, &py_index, &py_imports);
             ir.functions.insert("py_remember_place".into(), lowered);
         }
 
@@ -81,7 +85,7 @@ impl LanguageFrontend for PythonMcpFrontend {
             if server_decs.iter().any(|d| d.starts_with("@server.tool")) {
                 let action = format!("mcp.{}", func.name);
                 let fn_key = format!("__mcp_{}", func.name);
-                let lowered = lower_mcp_tool(func, rel, verify_line);
+                let lowered = lower_mcp_tool(func, rel, verify_line, &py_index, &py_imports);
                 ir.functions.insert(fn_key.clone(), lowered);
                 ir.entries.insert(
                     action.clone(),
@@ -111,7 +115,7 @@ impl LanguageFrontend for PythonMcpFrontend {
                 let fn_key = format!("__http_mcp_{}", func.name);
                 let mut stmts = Vec::new();
                 for s in &func.body {
-                    lower_py_stmt(s, rel, &mut stmts);
+                    lower_py_stmt(s, rel, &py_index, &py_imports, &mut stmts);
                 }
                 ir.functions.insert(fn_key.clone(), stmts);
                 ir.entries.insert(
@@ -145,15 +149,26 @@ impl LanguageFrontend for PythonMcpFrontend {
     }
 }
 
-fn lower_py_helper(func: &PyFunction, rel: &str) -> Vec<IrStmt> {
+fn lower_py_helper(
+    func: &PyFunction,
+    rel: &str,
+    py_index: &PyModuleIndex,
+    py_imports: &PyImportMap,
+) -> Vec<IrStmt> {
     let mut out = Vec::new();
     for stmt in &func.body {
-        lower_py_stmt(stmt, rel, &mut out);
+        lower_py_stmt(stmt, rel, py_index, py_imports, &mut out);
     }
     out
 }
 
-fn lower_mcp_tool(func: &PyFunction, rel: &str, verify_line: usize) -> Vec<IrStmt> {
+fn lower_mcp_tool(
+    func: &PyFunction,
+    rel: &str,
+    verify_line: usize,
+    py_index: &PyModuleIndex,
+    py_imports: &PyImportMap,
+) -> Vec<IrStmt> {
     let mut out = Vec::new();
 
     // Every MCP tool sits behind TokenVerifierImpl bearer-token auth middleware.
@@ -186,13 +201,19 @@ fn lower_mcp_tool(func: &PyFunction, rel: &str, verify_line: usize) -> Vec<IrStm
     });
 
     for stmt in &func.body {
-        lower_py_stmt(stmt, rel, &mut out);
+        lower_py_stmt(stmt, rel, py_index, py_imports, &mut out);
     }
 
     out
 }
 
-fn lower_py_stmt(stmt: &PyStmt, rel: &str, out: &mut Vec<IrStmt>) {
+fn lower_py_stmt(
+    stmt: &PyStmt,
+    rel: &str,
+    py_index: &PyModuleIndex,
+    py_imports: &PyImportMap,
+    out: &mut Vec<IrStmt>,
+) {
     match stmt {
         PyStmt::If { test, line, body } => {
             // Early error return: `if <cond>: return {"error": ...}`
@@ -219,17 +240,17 @@ fn lower_py_stmt(stmt: &PyStmt, rel: &str, out: &mut Vec<IrStmt>) {
 
             // Otherwise inspect nested statements (e.g., `if place: await remember_place(...)`)
             for child in body {
-                lower_py_stmt(child, rel, out);
+                lower_py_stmt(child, rel, py_index, py_imports, out);
             }
         }
         PyStmt::For { body, .. } => {
             for child in body {
-                lower_py_stmt(child, rel, out);
+                lower_py_stmt(child, rel, py_index, py_imports, out);
             }
         }
         PyStmt::Try { body, .. } => {
             for child in body {
-                lower_py_stmt(child, rel, out);
+                lower_py_stmt(child, rel, py_index, py_imports, out);
             }
         }
         PyStmt::Expr { text, line } => {
@@ -297,9 +318,27 @@ fn lower_py_stmt(stmt: &PyStmt, rel: &str, out: &mut Vec<IrStmt>) {
                     catch_evidence: ev,
                     error_predicate: None,
                 });
+                return;
+            }
+
+            // Cross-file imported Python helper call resolution
+            let mut visited = BTreeSet::new();
+            if let Some(cross_stmts) =
+                py_index.resolve_call_stmts(text, py_imports, 0, &mut visited)
+            {
+                out.extend(cross_stmts);
             }
         }
-        PyStmt::Return { .. } => {}
+        PyStmt::Return { expr, .. } => {
+            if !expr.is_empty() {
+                let mut visited = BTreeSet::new();
+                if let Some(cross_stmts) =
+                    py_index.resolve_call_stmts(expr, py_imports, 0, &mut visited)
+                {
+                    out.extend(cross_stmts);
+                }
+            }
+        }
     }
 }
 

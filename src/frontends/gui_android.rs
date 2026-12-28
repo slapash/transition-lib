@@ -21,9 +21,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::frontend::LanguageFrontend;
+use crate::frontend::{LanguageFrontend, default_sources, lower_default};
 use crate::frontends::gui_common::{
-    bool_guard_exit, collect_gui_files, confirm_dialog_guard, effect_clipboard_write,
+    bool_guard_exit, gui_candidates, with_extensions, confirm_dialog_guard, effect_clipboard_write,
     effect_deferred_worker, effect_fs_delete, effect_fs_write, effect_settings_write,
     effect_ui_notify, effect_ui_state, extract_brace_body, file_dialog_guard, gui_trigger,
     make_guard, rel_path, sanitize_action_segment, strip_c_style_comments,
@@ -226,12 +226,24 @@ impl LanguageFrontend for GuiAndroidFrontend {
         "android-gui"
     }
 
-    fn supports(&self, repo_root: &Path) -> bool {
-        // 1. Check AndroidManifest.xml (excluding build/ etc. via collect_gui_files)
-        for path in collect_gui_files(repo_root, &["xml"]) {
-            if is_test_path(repo_root, &path) {
-                continue;
-            }
+    fn source_candidates(&self, repo_root: &Path) -> Vec<PathBuf> {
+        gui_candidates(repo_root, &["xml", "kt", "java"])
+            .into_iter()
+            .filter(|p| !is_test_path(repo_root, p))
+            .collect()
+    }
+
+    fn supports(&self, root: &Path) -> bool {
+        self.supports_sources(root, &default_sources(self.source_candidates(root)))
+    }
+
+    fn lower(&self, root: &Path) -> Result<IrProgram, String> {
+        lower_default(self, root)
+    }
+
+    fn supports_sources(&self, _repo_root: &Path, files: &[PathBuf]) -> bool {
+        // 1. Check AndroidManifest.xml
+        for path in with_extensions(files, &["xml"]) {
             let is_manifest = path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -245,10 +257,7 @@ impl LanguageFrontend for GuiAndroidFrontend {
         }
 
         // 2. Check .kt / .java imports outside comments and strings
-        for path in collect_gui_files(repo_root, &["kt", "java"]) {
-            if is_test_path(repo_root, &path) {
-                continue;
-            }
+        for path in with_extensions(files, &["kt", "java"]) {
             if let Ok(src) = fs::read_to_string(&path)
                 && has_android_imports(&src)
             {
@@ -258,18 +267,12 @@ impl LanguageFrontend for GuiAndroidFrontend {
         false
     }
 
-    fn lower(&self, repo_root: &Path) -> Result<IrProgram, String> {
+    fn lower_sources(&self, repo_root: &Path, files: &[PathBuf]) -> Result<IrProgram, String> {
         let mut ir = IrProgram::default();
         let mut seen_not_mapped: BTreeSet<(String, String, String)> = BTreeSet::new();
 
-        let xml_files: Vec<PathBuf> = collect_gui_files(repo_root, &["xml"])
-            .into_iter()
-            .filter(|p| !is_test_path(repo_root, p))
-            .collect();
-        let code_files: Vec<PathBuf> = collect_gui_files(repo_root, &["kt", "java"])
-            .into_iter()
-            .filter(|p| !is_test_path(repo_root, p))
-            .collect();
+        let xml_files = with_extensions(files, &["xml"]);
+        let code_files = with_extensions(files, &["kt", "java"]);
 
         // 1. Parse res/values/strings.xml
         let strings = load_strings_xml(repo_root, &xml_files);

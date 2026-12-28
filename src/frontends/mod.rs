@@ -11,6 +11,7 @@ pub mod linux_os;
 pub mod python;
 pub mod python_cli;
 pub mod python_mcp;
+pub mod python_state;
 pub mod python_web;
 pub mod rust_lang;
 pub mod shell_posix;

@@ -27,7 +27,7 @@ use crate::adapters::web_js::{
     find_set_timeout_in_stmts, match_pb_mutation, normalize_guard, parse_service_worker_messages,
     resolve_snapshot_key_pattern, selector_from_dollar_call, unwrap_chain_member,
 };
-use crate::frontend::LanguageFrontend;
+use crate::frontend::{LanguageFrontend, default_sources, lower_default};
 use crate::frontends::html::parse_html_file;
 use crate::frontends::js::{
     LineIndex, chain_call, ident_name, index_functions, lit_num, lit_str, parse_js,
@@ -75,22 +75,37 @@ impl LanguageFrontend for JsOxcFrontend {
         "JavaScript / TypeScript (oxc)"
     }
 
-    fn supports(&self, repo_root: &Path) -> bool {
+    fn source_candidates(&self, repo_root: &Path) -> Vec<PathBuf> {
+        if repo_root.join("pb_public/app.js").is_file() || !repo_root.join("index.html").is_file() {
+            return Vec::new();
+        }
+        collect_vanilla_js_files(repo_root)
+    }
+
+    fn supports(&self, root: &Path) -> bool {
+        self.supports_sources(root, &default_sources(self.source_candidates(root)))
+    }
+
+    fn lower(&self, root: &Path) -> Result<IrProgram, String> {
+        lower_default(self, root)
+    }
+
+    fn supports_sources(&self, repo_root: &Path, files: &[PathBuf]) -> bool {
         if repo_root.join("pb_public/app.js").is_file() {
             return true;
         }
         if repo_root.join("index.html").is_file()
             && !is_next_electron_or_tauri_app(repo_root)
-            && !collect_vanilla_js_files(repo_root).is_empty()
+            && !files.is_empty()
         {
             return true;
         }
         false
     }
 
-    fn lower(&self, repo_root: &Path) -> Result<IrProgram, String> {
+    fn lower_sources(&self, repo_root: &Path, files: &[PathBuf]) -> Result<IrProgram, String> {
         if !repo_root.join("pb_public/app.js").is_file() {
-            return lower_vanilla_js_repo(repo_root);
+            return lower_vanilla_js_repo(repo_root, files);
         }
 
         let dom = parse_html_file(repo_root, "pb_public/index.html")?;
@@ -1595,8 +1610,6 @@ const SKIP_JS_DIRS: &[&str] = &[
     "coverage",
 ];
 
-const MAX_JS_FILE_BYTES: u64 = 512 * 1024;
-
 fn is_next_electron_or_tauri_app(repo_root: &Path) -> bool {
     if repo_root.join("src-tauri/tauri.conf.json").is_file()
         || repo_root.join("tauri.conf.json").is_file()
@@ -1642,13 +1655,7 @@ fn is_eligible_js_file(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    if !name.ends_with(".js") || name.ends_with(".min.js") {
-        return false;
-    }
-    match fs::metadata(path) {
-        Ok(meta) => meta.len() <= MAX_JS_FILE_BYTES,
-        Err(_) => false,
-    }
+    name.ends_with(".js") && !name.ends_with(".min.js")
 }
 
 fn collect_vanilla_js_files(repo_root: &Path) -> Vec<PathBuf> {
@@ -1695,10 +1702,9 @@ fn collect_js_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn lower_vanilla_js_repo(repo_root: &Path) -> Result<IrProgram, String> {
+fn lower_vanilla_js_repo(repo_root: &Path, js_files: &[PathBuf]) -> Result<IrProgram, String> {
     let dom = parse_html_file(repo_root, "index.html")?;
     let pb_schema = PocketBaseSchema::default();
-    let js_files = collect_vanilla_js_files(repo_root);
     let primary_source = if repo_root.join("src").is_dir() {
         "src".to_string()
     } else if let Some(first) = js_files.first() {
@@ -1718,7 +1724,7 @@ fn lower_vanilla_js_repo(repo_root: &Path) -> Result<IrProgram, String> {
         primary_source,
     };
 
-    for file in &js_files {
+    for file in js_files {
         let rel = file
             .strip_prefix(repo_root)
             .unwrap_or(file)

@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use crate::adapters::posix_cmd::classify_posix_command;
-use crate::frontend::LanguageFrontend;
+use crate::frontend::{DEFAULT_FILE_BYTES, LanguageFrontend};
+use crate::frontends::python_state::{PyImportMap, PyModuleIndex};
 use crate::ir::{IrEntry, IrProgram, IrStmt};
 use crate::schema::{
     ConditionGuard, Effect, EffectOp, NotMappedSurface, Outcome, Reversibility, Scope, Surface,
@@ -31,8 +32,8 @@ impl LanguageFrontend for PythonWebFrontend {
     }
 
     fn supports(&self, repo_root: &Path) -> bool {
-        let mut files = collect_root_py_files(repo_root);
-        collect_py_recursive(&repo_root.join("api_server/routes"), &mut files);
+        let mut files = Vec::new();
+        collect_repo_py_files(repo_root, repo_root, &mut files);
         files.sort();
         files.dedup();
         files.into_iter().any(|p| {
@@ -44,12 +45,14 @@ impl LanguageFrontend for PythonWebFrontend {
 
     fn lower(&self, repo_root: &Path) -> Result<IrProgram, String> {
         let files = collect_scan_files(repo_root);
+        let py_index = PyModuleIndex::build(repo_root);
         let app_slug = repo_root
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "pyweb".into());
 
         let mut parsed_files: Vec<(String, String, BTreeSet<String>, Vec<WebPyFunc>, Vec<DynamicReg>)> = Vec::new();
+        let mut file_imports: BTreeMap<String, PyImportMap> = BTreeMap::new();
         for path in &files {
             let rel = path
                 .strip_prefix(repo_root)
@@ -65,6 +68,7 @@ impl LanguageFrontend for PythonWebFrontend {
             let module_vars = collect_module_state_vars(&src);
             let funcs = parse_nested_python_functions(&src);
             let dyn_regs = find_dynamic_route_registrations(&src, &rel);
+            file_imports.insert(rel.clone(), PyImportMap::parse(&src, &rel));
             parsed_files.push((rel, stem, module_vars, funcs, dyn_regs));
         }
 
@@ -114,12 +118,14 @@ impl LanguageFrontend for PythonWebFrontend {
 
         let empty_map = BTreeMap::new();
         let empty_set = BTreeSet::new();
+        let empty_imports = PyImportMap::default();
         for (rel, fn_key, func) in &all_func_defs {
             let local_map = file_helpers.get(rel).unwrap_or(&empty_map);
             let (stem, module_vars) = file_state_meta
                 .get(rel)
                 .map(|(s, v)| (s.as_str(), v))
                 .unwrap_or(("module", &empty_set));
+            let py_imports = file_imports.get(rel).unwrap_or(&empty_imports);
             let ctx = LowerCtx {
                 rel,
                 stem,
@@ -130,11 +136,21 @@ impl LanguageFrontend for PythonWebFrontend {
                 func_by_key: &func_by_key,
                 in_queue_domain: is_comfy_like(rel, &app_slug),
                 current_params: &func.params,
+                py_index: &py_index,
+                py_imports,
+                file_imports: &file_imports,
             };
             let mut inline_stack = BTreeSet::new();
             inline_stack.insert(fn_key.clone());
             let mut seen_reads = BTreeSet::new();
-            let stmts = lower_func_body(&func.body, &ctx, 0, &mut inline_stack, &mut seen_reads);
+            let mut splits_used = 0usize;
+            let stmts = lower_func_body(
+                &func.body,
+                &ctx,
+                &mut splits_used,
+                &mut inline_stack,
+                &mut seen_reads,
+            );
             ir.functions.insert(fn_key.clone(), stmts);
         }
 
@@ -231,46 +247,84 @@ impl LanguageFrontend for PythonWebFrontend {
 // File discovery & framework detection
 // ---------------------------------------------------------------------------
 
-fn collect_root_py_files(repo_root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Ok(rd) = fs::read_dir(repo_root) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.is_file() && p.extension().is_some_and(|e| e == "py") {
-                out.push(p);
-            }
-        }
-    }
-    out.sort();
-    out
-}
+const PYWEB_IGNORED_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    "dist",
+    "build",
+    "out",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "repos",
+    "tests",
+    "test",
+    "migrations",
+    "docs",
+    "examples",
+];
 
-fn collect_py_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
-    if !dir.is_dir() {
-        return;
-    }
+fn collect_repo_py_files(repo_root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
     let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
-        if p.is_dir() {
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name == "__pycache__" || name.starts_with('.') {
+            if PYWEB_IGNORED_DIRS.contains(&name) {
                 continue;
             }
-            collect_py_recursive(&p, out);
-        } else if p.is_file() && p.extension().is_some_and(|e| e == "py") {
+            collect_repo_py_files(repo_root, &p, out);
+        } else if meta.is_file()
+            && meta.len() <= DEFAULT_FILE_BYTES
+            && p.extension().and_then(|e| e.to_str()).is_some_and(|e| e == "py")
+        {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.starts_with("test_") || name.ends_with("_test.py") || name == "conftest.py" {
+                continue;
+            }
             out.push(p);
         }
     }
 }
 
 fn collect_scan_files(repo_root: &Path) -> Vec<PathBuf> {
-    let mut files = collect_root_py_files(repo_root);
-    collect_py_recursive(&repo_root.join("api_server/routes"), &mut files);
-    collect_py_recursive(&repo_root.join("pxe_control"), &mut files);
+    let mut candidates = Vec::new();
+    collect_repo_py_files(repo_root, repo_root, &mut candidates);
+    let mut files = Vec::new();
+    for p in candidates {
+        let rel = p
+            .strip_prefix(repo_root)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let is_legacy_scan = !rel.contains('/')
+            || rel.starts_with("api_server/routes/")
+            || rel.starts_with("pxe_control/");
+        let is_router_dir = rel.contains("/web_routers/")
+            || rel.starts_with("web_routers/")
+            || rel.contains("/routes/")
+            || rel.starts_with("routes/")
+            || rel.contains("/routers/")
+            || rel.starts_with("routers/");
+        if is_legacy_scan
+            || is_router_dir
+            || fs::read_to_string(&p)
+                .map(|src| looks_like_python_web_server(&src))
+                .unwrap_or(false)
+        {
+            files.push(p);
+        }
+    }
     files.sort();
     files.dedup();
     files
@@ -299,6 +353,16 @@ fn looks_like_python_web_server(src: &str) -> bool {
             || t.starts_with("@routes.put(")
             || t.starts_with("@routes.delete(")
             || t.starts_with("@routes.patch(")
+            || t.starts_with("@router.get(\"/")
+            || t.starts_with("@router.get('/")
+            || t.starts_with("@router.post(\"/")
+            || t.starts_with("@router.post('/")
+            || t.starts_with("@router.put(\"/")
+            || t.starts_with("@router.put('/")
+            || t.starts_with("@router.delete(\"/")
+            || t.starts_with("@router.delete('/")
+            || t.starts_with("@router.patch(\"/")
+            || t.starts_with("@router.patch('/")
             || t.starts_with("@self.routes.")
         {
             return true;
@@ -310,7 +374,11 @@ fn looks_like_python_web_server(src: &str) -> bool {
             && (rest.starts_with("post(\"/")
                 || rest.starts_with("post('/")
                 || rest.starts_with("delete(\"/")
-                || rest.starts_with("delete('/"))
+                || rest.starts_with("delete('/")
+                || rest.starts_with("put(\"/")
+                || rest.starts_with("put('/")
+                || rest.starts_with("patch(\"/")
+                || rest.starts_with("patch('/"))
         {
             return true;
         }
@@ -321,10 +389,13 @@ fn looks_like_python_web_server(src: &str) -> bool {
 fn detect_framework_context(funcs: &[WebPyFunc], app_slug: &str) -> String {
     let mut is_aiohttp = false;
     let mut is_flask = false;
+    let mut is_fastapi = false;
     for f in funcs {
         for d in &f.decorators {
             if d.starts_with("@routes.") || d.starts_with("@self.routes.") {
                 is_aiohttp = true;
+            } else if d.starts_with("@router.") {
+                is_fastapi = true;
             } else if d.starts_with("@app.") || d.starts_with("@bp.") {
                 is_flask = true;
             }
@@ -332,6 +403,8 @@ fn detect_framework_context(funcs: &[WebPyFunc], app_slug: &str) -> String {
     }
     if is_aiohttp {
         format!("aiohttp:{app_slug}")
+    } else if is_fastapi {
+        format!("fastapi:{app_slug}")
     } else if is_flask {
         format!("flask:{app_slug}")
     } else {
@@ -1003,6 +1076,9 @@ struct LowerCtx<'a> {
     func_by_key: &'a BTreeMap<String, (&'a str, &'a WebPyFunc)>,
     in_queue_domain: bool,
     current_params: &'a BTreeSet<String>,
+    py_index: &'a PyModuleIndex,
+    py_imports: &'a PyImportMap,
+    file_imports: &'a BTreeMap<String, PyImportMap>,
 }
 
 const MAX_OPTIONAL_SPLITS: usize = 3;
@@ -1011,14 +1087,13 @@ const MAX_INLINE_DEPTH: usize = 4;
 fn lower_func_body(
     stmts: &[WebPyStmt],
     ctx: &LowerCtx<'_>,
-    optional_splits: usize,
+    splits_used: &mut usize,
     inline_stack: &mut BTreeSet<String>,
     seen_reads: &mut BTreeSet<String>,
 ) -> Vec<IrStmt> {
     let mut out = Vec::new();
-    let mut splits_used = optional_splits;
     for stmt in stmts {
-        lower_stmt(stmt, ctx, &mut out, &mut splits_used, inline_stack, seen_reads);
+        lower_stmt(stmt, ctx, &mut out, splits_used, inline_stack, seen_reads);
     }
     out
 }
@@ -1263,9 +1338,9 @@ fn lower_if(
         let (then_g, else_g) = normalize_web_guard(test, ctx.rel, line, ctx.in_queue_domain);
         if then_obs && (else_obs || elif_obs) {
             *splits_used += 1;
-            let then_stmts = lower_func_body(body, ctx, *splits_used, inline_stack, seen_reads);
+            let then_stmts = lower_func_body(body, ctx, splits_used, inline_stack, seen_reads);
             let else_stmts =
-                lower_elif_chain(elifs, else_body, ctx, *splits_used, inline_stack, seen_reads);
+                lower_elif_chain(elifs, else_body, ctx, splits_used, inline_stack, seen_reads);
             out.push(IrStmt::BranchSplit {
                 then_guard: then_g,
                 else_guard: else_g,
@@ -1276,7 +1351,7 @@ fn lower_if(
         }
         if then_obs && !else_obs && !elif_obs {
             *splits_used += 1;
-            let then_stmts = lower_func_body(body, ctx, *splits_used, inline_stack, seen_reads);
+            let then_stmts = lower_func_body(body, ctx, splits_used, inline_stack, seen_reads);
             out.push(IrStmt::BranchSplit {
                 then_guard: then_g,
                 else_guard: else_g,
@@ -1311,13 +1386,12 @@ fn lower_elif_chain(
     elifs: &[(String, usize, Vec<WebPyStmt>)],
     else_body: &[WebPyStmt],
     ctx: &LowerCtx<'_>,
-    splits_used: usize,
+    splits_used: &mut usize,
     inline_stack: &mut BTreeSet<String>,
     seen_reads: &mut BTreeSet<String>,
 ) -> Vec<IrStmt> {
     if let Some(((test, line, body), rest)) = elifs.split_first() {
         let mut out = Vec::new();
-        let mut su = splits_used;
         lower_if(
             test,
             *line,
@@ -1326,7 +1400,7 @@ fn lower_elif_chain(
             else_body,
             ctx,
             &mut out,
-            &mut su,
+            splits_used,
             inline_stack,
             seen_reads,
         );
@@ -1408,7 +1482,13 @@ fn expr_is_observable(text: &str, ctx: &LowerCtx<'_>) -> bool {
     if expr_mutates_module_state(text, ctx) {
         return true;
     }
-    find_local_helper_call(text, ctx).is_some()
+    if find_local_helper_call(text, ctx).is_some() {
+        return true;
+    }
+    if text.contains('(') && ctx.py_index.has_resolvable_call(text, ctx.py_imports) {
+        return true;
+    }
+    false
 }
 
 fn is_abort_call(text: &str) -> bool {
@@ -1810,6 +1890,7 @@ fn lower_expr(
                     .get(*target_rel)
                     .map(|(s, v)| (s.as_str(), v))
                     .unwrap_or((ctx.stem, ctx.module_vars));
+                let callee_imports = ctx.file_imports.get(*target_rel).unwrap_or(ctx.py_imports);
                 let callee_ctx = LowerCtx {
                     rel: target_rel,
                     stem: target_stem,
@@ -1820,11 +1901,14 @@ fn lower_expr(
                     func_by_key: ctx.func_by_key,
                     in_queue_domain: ctx.in_queue_domain,
                     current_params: &target_fn.params,
+                    py_index: ctx.py_index,
+                    py_imports: callee_imports,
+                    file_imports: ctx.file_imports,
                 };
                 let inlined = lower_func_body(
                     &target_fn.body,
                     &callee_ctx,
-                    *splits_used,
+                    splits_used,
                     inline_stack,
                     seen_reads,
                 );
@@ -1837,6 +1921,16 @@ fn lower_expr(
                 });
             }
         }
+        return;
+    }
+
+    // 6. Cross-file imported Python package callees (via `PyModuleIndex`).
+    let mut visited = BTreeSet::new();
+    if let Some(cross_stmts) = ctx
+        .py_index
+        .resolve_call_stmts(text, ctx.py_imports, 0, &mut visited)
+    {
+        out.extend(cross_stmts);
     }
 }
 
@@ -1844,48 +1938,97 @@ fn find_local_helper_call(text: &str, ctx: &LowerCtx<'_>) -> Option<String> {
     find_all_helper_calls(text, ctx).and_then(|v| v.into_iter().next())
 }
 
+fn extract_bare_call_names(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut in_str: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_str = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            in_str = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'#' {
+            break;
+        }
+        if b == b'(' && i > 0 && is_ident_char(bytes[i - 1]) {
+            let end = i;
+            let mut start = end;
+            while start > 0 && is_ident_char(bytes[start - 1]) {
+                start -= 1;
+            }
+            if start == 0 || bytes[start - 1] != b'.' {
+                let name = &text[start..end];
+                if name.len() >= 3 && !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 fn find_all_helper_calls(text: &str, ctx: &LowerCtx<'_>) -> Option<Vec<String>> {
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
 
-    // Prioritize local helpers in the same file, then cross-file helpers
-    for (name, fn_key) in ctx.local_helpers.iter().chain(ctx.global_helpers.iter()) {
+    // O(k log H): inspect only bare `ident(` call tokens actually present in `text`
+    for name in extract_bare_call_names(text) {
         if matches!(
-            name.as_str(),
-            "atomic_write" | "main" | "create_app" | "__init__" | "setup" | "setup_routes" | "add_routes"
+            name,
+            "atomic_write"
+                | "main"
+                | "create_app"
+                | "__init__"
+                | "setup"
+                | "setup_routes"
+                | "add_routes"
         ) {
             continue;
         }
-        if name.len() < 3 || ctx.current_params.contains(name) {
+        if ctx.current_params.iter().any(|p| p == name) {
             continue;
         }
-        let call_needle = format!("{name}(");
-        let called = match text.find(&call_needle) {
-            Some(pos) => {
-                pos == 0
-                    || !is_ident_char(text.as_bytes()[pos - 1])
-                        && text.as_bytes()[pos - 1] != b'.'
-            }
-            None => false,
-        };
-        // Also follow nested helper callbacks passed inside a call's argument list
-        // (e.g. `image_upload(post, image_save_function)`, `cancel_job(..., interrupt, dequeue)`).
-        let passed_as_cb = if !called
-            && !text.starts_with("def ")
-            && let Some(local_key) = ctx.local_helpers.get(name)
-            && local_key == fn_key
-            && let Some((_, target_fn)) = ctx.func_by_key.get(fn_key)
-            && !target_fn.scope_path.is_empty()
-            && target_fn.scope_path.contains('.')
-            && is_callback_arg_token(text, name)
+        let fn_key = ctx
+            .local_helpers
+            .get(name)
+            .or_else(|| ctx.global_helpers.get(name));
+        if let Some(fk) = fn_key
+            && seen.insert(fk.clone())
         {
-            true
-        } else {
-            false
-        };
+            found.push(fk.clone());
+        }
+    }
 
-        if (called || passed_as_cb) && seen.insert(fn_key.clone()) {
-            found.push(fn_key.clone());
+    // Also follow nested local helper callbacks passed inside a call's argument list
+    // (e.g. `image_upload(post, image_save_function)`, `cancel_job(..., interrupt, dequeue)`).
+    if !text.starts_with("def ") && text.contains('(') {
+        for (name, local_key) in ctx.local_helpers {
+            if name.len() < 3 || ctx.current_params.contains(name) {
+                continue;
+            }
+            if let Some((_, target_fn)) = ctx.func_by_key.get(local_key)
+                && !target_fn.scope_path.is_empty()
+                && target_fn.scope_path.contains('.')
+                && is_callback_arg_token(text, name)
+                && seen.insert(local_key.clone())
+            {
+                found.push(local_key.clone());
+            }
         }
     }
 

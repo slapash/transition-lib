@@ -13,6 +13,7 @@ use serde_json::json;
 use crate::adapters::posix_cmd::classify_posix_command;
 use crate::frontend::LanguageFrontend;
 use crate::frontends::python::{PyFunction, PyStmt, parse_python_functions};
+use crate::frontends::python_state::{PyImportMap, PyModuleIndex};
 use crate::ir::{IrEntry, IrMutation, IrProgram, IrStmt};
 use crate::schema::{
     ConditionGuard, Effect, EffectOp, Outcome, Reversibility, Scope, Surface, Timing, Trigger,
@@ -35,6 +36,7 @@ impl LanguageFrontend for PythonCliFrontend {
 
     fn lower(&self, repo_root: &Path) -> Result<IrProgram, String> {
         let scripts = collect_python_cli_scripts(repo_root);
+        let py_index = PyModuleIndex::build(repo_root);
         let mut ir = IrProgram {
             entries: BTreeMap::new(),
             functions: BTreeMap::new(),
@@ -42,7 +44,7 @@ impl LanguageFrontend for PythonCliFrontend {
             primary_source: scripts
                 .first()
                 .and_then(|p| p.strip_prefix(repo_root).ok())
-                .map(|p| p.to_string_lossy().to_string())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_else(|| "scripts/cli.py".into()),
         };
 
@@ -51,7 +53,7 @@ impl LanguageFrontend for PythonCliFrontend {
                 .strip_prefix(repo_root)
                 .unwrap_or(&path)
                 .to_string_lossy()
-                .to_string();
+                .replace('\\', "/");
             let src = fs::read_to_string(&path)
                 .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
             let stem = path
@@ -59,6 +61,7 @@ impl LanguageFrontend for PythonCliFrontend {
                 .map(|s| s.to_string_lossy().replace('-', "_"))
                 .unwrap_or_else(|| "script".into());
 
+            let py_imports = PyImportMap::parse(&src, &rel);
             let funcs = parse_python_functions(&src);
             let func_map: BTreeMap<String, &PyFunction> =
                 funcs.iter().map(|f| (f.name.clone(), f)).collect();
@@ -68,8 +71,16 @@ impl LanguageFrontend for PythonCliFrontend {
             for f in &funcs {
                 let key = format!("__pycli_{stem}_{}", f.name);
                 let mut seen_reads = BTreeSet::new();
-                let lowered =
-                    lower_pycli_stmts(&f.body, &rel, &stem, &func_map, &module_vars, &mut seen_reads);
+                let lowered = lower_pycli_stmts(
+                    &f.body,
+                    &rel,
+                    &stem,
+                    &func_map,
+                    &module_vars,
+                    &py_index,
+                    &py_imports,
+                    &mut seen_reads,
+                );
                 ir.functions.insert(key, lowered);
             }
 
@@ -88,6 +99,8 @@ impl LanguageFrontend for PythonCliFrontend {
                         &stem,
                         &func_map,
                         &module_vars,
+                        &py_index,
+                        &py_imports,
                         &mut seen_reads,
                     );
                     ir.functions.insert(fn_key.clone(), stmts);
@@ -214,6 +227,7 @@ fn discover_subcommands(src: &str) -> Vec<String> {
     subs
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_subcommand_path(
     main_fn: &PyFunction,
     sub: &str,
@@ -221,6 +235,8 @@ fn lower_subcommand_path(
     stem: &str,
     func_map: &BTreeMap<String, &PyFunction>,
     module_vars: &BTreeSet<String>,
+    py_index: &PyModuleIndex,
+    py_imports: &PyImportMap,
     seen_reads: &mut BTreeSet<String>,
 ) -> Vec<IrStmt> {
     let mut out = Vec::new();
@@ -239,6 +255,8 @@ fn lower_subcommand_path(
                             stem,
                             func_map,
                             module_vars,
+                            py_index,
+                            py_imports,
                             seen_reads,
                         ));
                     }
@@ -255,6 +273,8 @@ fn lower_subcommand_path(
                         stem,
                         func_map,
                         module_vars,
+                        py_index,
+                        py_imports,
                         seen_reads,
                         &mut out,
                     );
@@ -262,7 +282,17 @@ fn lower_subcommand_path(
             }
             other => {
                 if !matched_branch {
-                    lower_pycli_stmt(other, rel, stem, func_map, module_vars, seen_reads, &mut out);
+                    lower_pycli_stmt(
+                        other,
+                        rel,
+                        stem,
+                        func_map,
+                        module_vars,
+                        py_index,
+                        py_imports,
+                        seen_reads,
+                        &mut out,
+                    );
                 }
             }
         }
@@ -271,21 +301,37 @@ fn lower_subcommand_path(
 }
 
 fn is_subcommand_dispatch(test: &str) -> bool {
-    (test.contains("args.cmd ==") || test.contains("args.action =="))
+    (test.contains("args.cmd ==")
+        || test.contains("args.command ==")
+        || test.contains("args.action ==")
+        || test.contains("args.subcommand =="))
         && (test.contains('"') || test.contains('\''))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_pycli_stmts(
     stmts: &[PyStmt],
     rel: &str,
     stem: &str,
     func_map: &BTreeMap<String, &PyFunction>,
     module_vars: &BTreeSet<String>,
+    py_index: &PyModuleIndex,
+    py_imports: &PyImportMap,
     seen_reads: &mut BTreeSet<String>,
 ) -> Vec<IrStmt> {
     let mut out = Vec::new();
     for s in stmts {
-        lower_pycli_stmt(s, rel, stem, func_map, module_vars, seen_reads, &mut out);
+        lower_pycli_stmt(
+            s,
+            rel,
+            stem,
+            func_map,
+            module_vars,
+            py_index,
+            py_imports,
+            seen_reads,
+            &mut out,
+        );
     }
     out
 }
@@ -297,6 +343,8 @@ fn lower_pycli_stmt(
     stem: &str,
     func_map: &BTreeMap<String, &PyFunction>,
     module_vars: &BTreeSet<String>,
+    py_index: &PyModuleIndex,
+    py_imports: &PyImportMap,
     seen_reads: &mut BTreeSet<String>,
     out: &mut Vec<IrStmt>,
 ) {
@@ -311,13 +359,25 @@ fn lower_pycli_stmt(
                 stem,
                 func_map,
                 module_vars,
+                py_index,
+                py_imports,
                 seen_reads,
                 out,
             );
         }
         PyStmt::For { body, .. } | PyStmt::Try { body, .. } => {
             for child in body {
-                lower_pycli_stmt(child, rel, stem, func_map, module_vars, seen_reads, out);
+                lower_pycli_stmt(
+                    child,
+                    rel,
+                    stem,
+                    func_map,
+                    module_vars,
+                    py_index,
+                    py_imports,
+                    seen_reads,
+                    out,
+                );
             }
         }
         PyStmt::Expr { text, line } => {
@@ -441,11 +501,27 @@ fn lower_pycli_stmt(
                     callee: format!("__pycli_{stem}_{callee_cand}"),
                     evidence: ev,
                 });
+                return;
+            }
+
+            // 5. Cross-file imported Python callee resolution (inlined to preserve guards,
+            //    TLIB002 delete+update order, TLIB003 atomicity, TS104, and shared state).
+            let mut visited = BTreeSet::new();
+            if let Some(cross_stmts) =
+                py_index.resolve_call_stmts(text, py_imports, 0, &mut visited)
+            {
+                out.extend(cross_stmts);
             }
         }
         PyStmt::Return { expr, line } => {
             if !expr.is_empty() {
                 emit_module_state_reads(expr, rel, *line, stem, module_vars, seen_reads, out);
+                let mut visited = BTreeSet::new();
+                if let Some(cross_stmts) =
+                    py_index.resolve_call_stmts(expr, py_imports, 0, &mut visited)
+                {
+                    out.extend(cross_stmts);
+                }
             }
         }
     }
@@ -460,6 +536,8 @@ fn lower_pycli_if(
     stem: &str,
     func_map: &BTreeMap<String, &PyFunction>,
     module_vars: &BTreeSet<String>,
+    py_index: &PyModuleIndex,
+    py_imports: &PyImportMap,
     seen_reads: &mut BTreeSet<String>,
     out: &mut Vec<IrStmt>,
 ) {
@@ -482,7 +560,17 @@ fn lower_pycli_if(
         }
     }
     for child in body {
-        lower_pycli_stmt(child, rel, stem, func_map, module_vars, seen_reads, out);
+        lower_pycli_stmt(
+            child,
+            rel,
+            stem,
+            func_map,
+            module_vars,
+            py_index,
+            py_imports,
+            seen_reads,
+            out,
+        );
     }
 }
 

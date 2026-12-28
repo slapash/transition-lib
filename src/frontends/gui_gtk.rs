@@ -10,13 +10,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::frontend::LanguageFrontend;
+use crate::frontend::{LanguageFrontend, default_sources, lower_default};
 use crate::frontends::gui_common::{
-    bool_guard_exit, collect_gui_files, confirm_dialog_guard, effect_clipboard_write,
+    bool_guard_exit, gui_candidates, confirm_dialog_guard, effect_clipboard_write,
     effect_dbus_call, effect_fs_delete, effect_fs_trash, effect_fs_write, effect_settings_write,
     effect_subprocess, effect_ui_notify, effect_ui_state, extract_brace_body,
     extract_python_indent_body, file_dialog_guard, gui_trigger, make_guard, rel_path,
@@ -83,10 +83,21 @@ impl LanguageFrontend for GuiGtkFrontend {
         "gtk-gui"
     }
 
-    fn supports(&self, repo_root: &Path) -> bool {
-        let files = collect_gui_files(repo_root, &["ui", "blp", "c", "h", "rs", "py"]);
+    fn source_candidates(&self, repo_root: &Path) -> Vec<PathBuf> {
+        gui_candidates(repo_root, &["ui", "blp", "c", "h", "rs", "py"])
+    }
+
+    fn supports(&self, root: &Path) -> bool {
+        self.supports_sources(root, &default_sources(self.source_candidates(root)))
+    }
+
+    fn lower(&self, root: &Path) -> Result<IrProgram, String> {
+        lower_default(self, root)
+    }
+
+    fn supports_sources(&self, _repo_root: &Path, files: &[PathBuf]) -> bool {
         for path in files {
-            let Ok(src) = fs::read_to_string(&path) else {
+            let Ok(src) = fs::read_to_string(path) else {
                 continue;
             };
             let ext = path
@@ -109,8 +120,7 @@ impl LanguageFrontend for GuiGtkFrontend {
         false
     }
 
-    fn lower(&self, repo_root: &Path) -> Result<IrProgram, String> {
-        let files = collect_gui_files(repo_root, &["ui", "blp", "c", "h", "rs", "py"]);
+    fn lower_sources(&self, repo_root: &Path, files: &[PathBuf]) -> Result<IrProgram, String> {
         let mut decl_triggers: Vec<UiTriggerDecl> = Vec::new();
         let mut prog_triggers: Vec<UiTriggerDecl> = Vec::new();
         let mut action_bindings: BTreeMap<String, Vec<ActionBinding>> = BTreeMap::new();
@@ -119,7 +129,7 @@ impl LanguageFrontend for GuiGtkFrontend {
         let mut global_dbus_vars: BTreeMap<String, String> = BTreeMap::new();
         let mut global_settings_vars: BTreeSet<String> = BTreeSet::new();
 
-        for path in &files {
+        for path in files {
             let Ok(src) = fs::read_to_string(path) else {
                 continue;
             };

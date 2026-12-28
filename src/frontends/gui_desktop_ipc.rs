@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -23,9 +23,9 @@ use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 use serde_json::json;
 
-use crate::frontend::LanguageFrontend;
+use crate::frontend::{LanguageFrontend, default_sources, lower_default};
 use crate::frontends::gui_common::{
-    bool_guard_exit, collect_gui_files, confirm_dialog_guard, effect_clipboard_write,
+    bool_guard_exit, gui_candidates, with_extensions, confirm_dialog_guard, effect_clipboard_write,
     effect_fs_delete, effect_fs_trash, effect_fs_write, effect_settings_write, effect_subprocess,
     effect_ui_notify, effect_ui_state, file_dialog_guard, gui_trigger, make_guard, rel_path,
     sanitize_action_segment,
@@ -38,6 +38,43 @@ const JS_EXTENSIONS: &[&str] = &["js", "ts", "mjs", "cjs", "jsx", "tsx"];
 const JS_IMPORT_EXTENSIONS: &[&str] = &["js", "ts", "mjs", "cjs"];
 const MAX_INLINE_DEPTH: usize = 2;
 
+fn is_js_test_file(repo_root: &Path, path: &Path) -> bool {
+    let rel = rel_path(repo_root, path).to_ascii_lowercase();
+    if rel.starts_with("tests/")
+        || rel.starts_with("__tests__/")
+        || rel.starts_with("e2e/")
+        || rel.contains("/tests/")
+        || rel.contains("/__tests__/")
+        || rel.contains("/e2e/")
+    {
+        return true;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    for suffix in [
+        ".test.ts",
+        ".test.tsx",
+        ".test.js",
+        ".test.jsx",
+        ".test.mjs",
+        ".test.cjs",
+        ".spec.ts",
+        ".spec.tsx",
+        ".spec.js",
+        ".spec.jsx",
+        ".spec.mjs",
+        ".spec.cjs",
+    ] {
+        if file_name.ends_with(suffix) {
+            return true;
+        }
+    }
+    false
+}
+
 pub struct GuiDesktopIpcFrontend;
 
 impl LanguageFrontend for GuiDesktopIpcFrontend {
@@ -49,20 +86,37 @@ impl LanguageFrontend for GuiDesktopIpcFrontend {
         "electron-tauri-gui"
     }
 
-    fn supports(&self, repo_root: &Path) -> bool {
-        is_electron_repo(repo_root) || is_tauri_repo(repo_root)
+    fn source_candidates(&self, repo_root: &Path) -> Vec<PathBuf> {
+        let mut exts = JS_EXTENSIONS.to_vec();
+        exts.push("rs");
+        gui_candidates(repo_root, &exts)
+            .into_iter()
+            .filter(|p| !is_js_test_file(repo_root, p))
+            .collect()
     }
 
-    fn lower(&self, repo_root: &Path) -> Result<IrProgram, String> {
+    fn supports(&self, root: &Path) -> bool {
+        self.supports_sources(root, &default_sources(self.source_candidates(root)))
+    }
+
+    fn lower(&self, root: &Path) -> Result<IrProgram, String> {
+        lower_default(self, root)
+    }
+
+    fn supports_sources(&self, repo_root: &Path, files: &[PathBuf]) -> bool {
+        is_electron_repo(repo_root, files) || is_tauri_repo(repo_root, files)
+    }
+
+    fn lower_sources(&self, repo_root: &Path, files: &[PathBuf]) -> Result<IrProgram, String> {
         let mut ir = IrProgram::default();
-        let has_electron = is_electron_repo(repo_root);
-        let has_tauri = is_tauri_repo(repo_root);
+        let has_electron = is_electron_repo(repo_root, files);
+        let has_tauri = is_tauri_repo(repo_root, files);
 
         if has_electron {
-            lower_electron_repo(repo_root, &mut ir)?;
+            lower_electron_repo(repo_root, files, &mut ir)?;
         }
         if has_tauri {
-            lower_tauri_repo(repo_root, &mut ir)?;
+            lower_tauri_repo(repo_root, files, &mut ir)?;
         }
 
         ir.not_mapped.sort_by(|a, b| {
@@ -87,14 +141,29 @@ impl LanguageFrontend for GuiElectronFrontend {
         "electron-gui"
     }
 
-    fn supports(&self, repo_root: &Path) -> bool {
-        is_electron_repo(repo_root)
+    fn source_candidates(&self, repo_root: &Path) -> Vec<PathBuf> {
+        gui_candidates(repo_root, JS_EXTENSIONS)
+            .into_iter()
+            .filter(|p| !is_js_test_file(repo_root, p))
+            .collect()
     }
 
-    fn lower(&self, repo_root: &Path) -> Result<IrProgram, String> {
+    fn supports(&self, root: &Path) -> bool {
+        self.supports_sources(root, &default_sources(self.source_candidates(root)))
+    }
+
+    fn lower(&self, root: &Path) -> Result<IrProgram, String> {
+        lower_default(self, root)
+    }
+
+    fn supports_sources(&self, repo_root: &Path, files: &[PathBuf]) -> bool {
+        is_electron_repo(repo_root, files)
+    }
+
+    fn lower_sources(&self, repo_root: &Path, files: &[PathBuf]) -> Result<IrProgram, String> {
         let mut ir = IrProgram::default();
-        if is_electron_repo(repo_root) {
-            lower_electron_repo(repo_root, &mut ir)?;
+        if is_electron_repo(repo_root, files) {
+            lower_electron_repo(repo_root, files, &mut ir)?;
         }
         ir.not_mapped.sort_by(|a, b| {
             a.evidence
@@ -110,13 +179,13 @@ impl LanguageFrontend for GuiElectronFrontend {
 // Repo Detection (`supports`)
 // ============================================================================
 
-fn is_electron_repo(repo_root: &Path) -> bool {
+fn is_electron_repo(repo_root: &Path, files: &[PathBuf]) -> bool {
     let pkg_path = repo_root.join("package.json");
     if pkg_path.is_file() && package_json_depends_on_electron(&pkg_path) {
         return true;
     }
 
-    for path in collect_gui_files(repo_root, JS_IMPORT_EXTENSIONS) {
+    for path in with_extensions(files, JS_IMPORT_EXTENSIONS) {
         let Ok(src) = fs::read_to_string(&path) else {
             continue;
         };
@@ -296,7 +365,7 @@ fn visit_expr_for_electron_require(expr: &Expression<'_>, found: &mut bool) {
     }
 }
 
-fn is_tauri_repo(repo_root: &Path) -> bool {
+fn is_tauri_repo(repo_root: &Path, files: &[PathBuf]) -> bool {
     if repo_root.join("tauri.conf.json").is_file()
         || repo_root.join("src-tauri/tauri.conf.json").is_file()
     {
@@ -308,7 +377,7 @@ fn is_tauri_repo(repo_root: &Path) -> bool {
             return true;
         }
     }
-    for rs_path in collect_gui_files(repo_root, &["rs"]) {
+    for rs_path in with_extensions(files, &["rs"]) {
         let Ok(src) = fs::read_to_string(&rs_path) else {
             continue;
         };
@@ -996,6 +1065,9 @@ impl JsFileAliases {
                 if member_name == "ipcMain" && (sub == "ipcMain" || sub == "ipc") {
                     return Some(prop.to_string());
                 }
+                if member_name == "fs" && set.contains(ns) && sub == "promises" {
+                    return Some(prop.to_string());
+                }
             }
         }
         None
@@ -1034,8 +1106,8 @@ fn static_string_expr(expr: &Expression<'_>) -> Option<String> {
     }
 }
 
-fn lower_electron_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), String> {
-    let files = collect_gui_files(repo_root, JS_EXTENSIONS);
+fn lower_electron_repo(repo_root: &Path, files: &[PathBuf], ir: &mut IrProgram) -> Result<(), String> {
+    let files = with_extensions(files, JS_EXTENSIONS);
     let known_files: BTreeSet<String> = files.iter().map(|p| rel_path(repo_root, p)).collect();
 
     // Pass 1: build repo-wide export index (exported string constants + lowered function summaries).
@@ -2279,7 +2351,7 @@ impl<'a> ElectronBodyLowerer<'a> {
                     }
                     if e.detail
                         .as_deref()
-                        .is_some_and(|d| d.starts_with("fs.writeFileSync("))
+                        .is_some_and(|d| d.starts_with("fs.writeFile"))
                         && write_file_sync_ev.is_none()
                     {
                         write_file_sync_ev = e.evidence.first().cloned();
@@ -2747,8 +2819,8 @@ impl<'a> ElectronBodyLowerer<'a> {
                     )));
                     return;
                 }
-                "writeFile" | "writeFileSync" | "appendFile" | "appendFileSync" | "rename"
-                | "renameSync" | "copyFile" | "copyFileSync" => {
+                "writeFile" | "writeFileSync" | "appendFile" | "appendFileSync" | "copyFile"
+                | "copyFileSync" => {
                     let target = arg_path_hint(call.arguments.first(), self.lines);
                     out.push(IrStmt::Emit(effect_fs_write(
                         &target,
@@ -2757,6 +2829,22 @@ impl<'a> ElectronBodyLowerer<'a> {
                         format!("fs.{op}({target})"),
                         vec![ev],
                     )));
+                    return;
+                }
+                "rename" | "renameSync" => {
+                    let target = arg_path_hint(
+                        call.arguments.get(1).or_else(|| call.arguments.first()),
+                        self.lines,
+                    );
+                    let mut eff = effect_fs_write(
+                        &target,
+                        EffectOp::Update,
+                        Reversibility::No,
+                        format!("fs.{op}({target})"),
+                        vec![ev],
+                    );
+                    eff.timing.atomicity = Some(crate::schema::Atomicity::Atomic);
+                    out.push(IrStmt::Emit(eff));
                     return;
                 }
                 "mkdir" | "mkdirSync" => {
@@ -3651,7 +3739,7 @@ struct RustFnDef {
     body_end: usize,
 }
 
-fn lower_tauri_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), String> {
+fn lower_tauri_repo(repo_root: &Path, files: &[PathBuf], ir: &mut IrProgram) -> Result<(), String> {
     let mut invokes: BTreeMap<String, Vec<TauriInvoke>> = BTreeMap::new();
     let mut optimistic_by_cmd: BTreeMap<String, Vec<IrStmt>> = BTreeMap::new();
     let mut not_mapped = Vec::new();
@@ -3661,7 +3749,10 @@ fn lower_tauri_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), String> 
     let mut rust_fns: BTreeMap<String, RustFnDef> = BTreeMap::new();
 
     // 1. Scan frontend JS/TS/JSX/TSX files for `invoke("cmd")` / `invoke<T>("cmd")`
-    for path in collect_gui_files(repo_root, JS_EXTENSIONS) {
+    for path in with_extensions(files, JS_EXTENSIONS) {
+        if is_js_test_file(repo_root, &path) {
+            continue;
+        }
         let Ok(src) = fs::read_to_string(&path) else {
             continue;
         };
@@ -3686,7 +3777,7 @@ fn lower_tauri_repo(repo_root: &Path, ir: &mut IrProgram) -> Result<(), String> 
 
     // 2. Scan Rust files for `#[tauri::command]`, `generate_handler![...]`, and helper fns
     let mut first_rs: Option<String> = None;
-    for path in collect_gui_files(repo_root, &["rs"]) {
+    for path in with_extensions(files, &["rs"]) {
         let Ok(src) = fs::read_to_string(&path) else {
             continue;
         };

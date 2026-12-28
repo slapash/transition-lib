@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use trans_state::audit::{AuditSeverity, audit_library, format_audit_sarif, forma
 use trans_state::cli_bind::before_command;
 use trans_state::compose::{BeforeRequest, ServiceIndex, project_fields};
 use trans_state::diff::diff_libraries;
-use trans_state::frontend::FrontendRegistry;
+use trans_state::frontend::{FileLimit, FrontendRegistry, MAX_FILE_BYTES};
 use trans_state::graph::{
     build_transition_graph, format_graph_dot, format_graph_json, format_graph_mermaid,
 };
@@ -25,6 +26,9 @@ use trans_state::{extract_action_with_registry, extract_repo_with_registry};
 #[derive(Parser)]
 #[command(name = "trans-state", about = "Pure static software & OS transition compiler and query service")]
 struct Cli {
+    /// GUI and vanilla JS source size limit in bytes (default 512 KiB; max 16 MiB)
+    #[arg(long, global = true, value_name = "N|max")]
+    max_file_bytes: Option<FileLimit>,
     #[command(subcommand)]
     cmd: Command,
 }
@@ -266,9 +270,53 @@ fn write_file_atomic(path: &std::path::Path, content: &str) -> std::io::Result<(
     Ok(())
 }
 
+fn report_oversized(skipped: &BTreeMap<PathBuf, u64>, limit: u64) -> bool {
+    const MAX_MIB: u64 = MAX_FILE_BYTES / (1024 * 1024);
+    let files = |n| if n == 1 { "file" } else { "files" };
+    let count = skipped.len();
+    let mut eligible = 0;
+    eprintln!(
+        "warning: GUI/JS discovery skipped {count} {} over the {limit}-byte limit:",
+        files(count)
+    );
+    for (path, size) in skipped {
+        if *size > MAX_FILE_BYTES {
+            eprintln!("  {path:?} ({size} bytes; exceeds the {MAX_MIB} MiB maximum)");
+        } else {
+            eligible += 1;
+            eprintln!("  {path:?} ({size} bytes)");
+        }
+    }
+    if eligible == 0 {
+        return false;
+    }
+    if io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && io::stderr().is_terminal()
+        && std::env::var_os("CI").is_none()
+    {
+        let noun = files(eligible);
+        eprint!("Retry {eligible} skipped {noun} at the maximum limit ({MAX_MIB} MiB) now? [y/N] ");
+        let mut reply = String::new();
+        if io::stderr().flush().is_ok()
+            && io::stdin().read_line(&mut reply).is_ok()
+            && matches!(reply.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+        {
+            eprintln!("Including {eligible} additional {noun} in this scan.");
+            return true;
+        }
+    }
+    eprintln!("Coverage is incomplete. Rerun with --max-file-bytes max to include eligible files.");
+    false
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
-    let registry = FrontendRegistry::default();
+    let mut registry = FrontendRegistry::default();
+    registry.set_file_limit(cli.max_file_bytes.unwrap_or_default());
+    if !matches!(cli.cmd, Command::Mcp) {
+        registry.on_skipped(report_oversized);
+    }
 
     match cli.cmd {
         Command::Frontends => {

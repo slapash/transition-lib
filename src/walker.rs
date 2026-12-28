@@ -36,7 +36,12 @@ pub fn compile_library(
         .filter(|a| a.status == MappingStatus::Partial)
         .count();
     let mapped_triggers: usize = actions.iter().map(|a| a.triggers.len().max(1)).sum();
-    let not_mapped_surfaces = ir.not_mapped.len();
+    // A skipped source is a coverage warning, not a known entry point.
+    let not_mapped_surfaces = ir
+        .not_mapped
+        .iter()
+        .filter(|item| item.kind != crate::schema::SIZE_LIMIT_KIND)
+        .count();
     let total_entry_points = mapped_triggers + not_mapped_surfaces;
     let actions_with_irreversible_effects = actions
         .iter()

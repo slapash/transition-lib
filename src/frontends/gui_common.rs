@@ -38,8 +38,6 @@ const IGNORED_DIRS: &[&str] = &[
     "CMakeFiles",
 ];
 
-const MAX_GUI_SOURCE_BYTES: u64 = 512 * 1024;
-
 fn is_minified_bundle_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".min.js")
@@ -51,6 +49,10 @@ fn is_minified_bundle_name(name: &str) -> bool {
 /// Deterministically collect files under `root` whose extension matches one of `extensions`
 /// (case-insensitive, without leading dot).
 pub fn collect_gui_files(root: &Path, extensions: &[&str]) -> Vec<PathBuf> {
+    crate::frontend::default_sources(gui_candidates(root, extensions))
+}
+
+pub(crate) fn gui_candidates(root: &Path, extensions: &[&str]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     collect_recursive(root, extensions, &mut out);
     out.sort();
@@ -78,25 +80,21 @@ fn collect_recursive(dir: &Path, extensions: &[&str], out: &mut Vec<PathBuf>) {
             {
                 continue;
             }
-            if let Ok(meta) = fs::metadata(&path)
-                && meta.len() > MAX_GUI_SOURCE_BYTES
-            {
-                continue;
-            }
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_ascii_lowercase());
-            if let Some(ext) = ext {
-                if extensions
-                    .iter()
-                    .any(|wanted| wanted.eq_ignore_ascii_case(&ext))
-                {
-                    out.push(path);
-                }
+            if matches_extension(&path, extensions) {
+                out.push(path);
             }
         }
     }
+}
+
+fn matches_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+        extensions.iter().any(|wanted| wanted.eq_ignore_ascii_case(ext))
+    })
+}
+
+pub(crate) fn with_extensions(files: &[PathBuf], extensions: &[&str]) -> Vec<PathBuf> {
+    files.iter().filter(|p| matches_extension(p, extensions)).cloned().collect()
 }
 
 /// Canonical `/` relative path string from `root`.

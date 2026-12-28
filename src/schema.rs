@@ -204,3 +204,16 @@ pub struct TransitionLibrary {
     pub actions: Vec<ActionTransition>,
     pub not_mapped: Vec<NotMappedSurface>,
 }
+
+pub(crate) const SIZE_LIMIT_KIND: &str = "source_size_limit";
+
+impl TransitionLibrary {
+    /// Keep incomplete coverage separate from findings, severity gates and graph scores.
+    pub fn coverage_warnings(&self) -> Vec<String> {
+        self.not_mapped
+            .iter()
+            .filter(|item| item.kind == SIZE_LIMIT_KIND)
+            .map(|item| format!("{:?}: {}", item.selector, item.reason.escape_debug()))
+            .collect()
+    }
+}

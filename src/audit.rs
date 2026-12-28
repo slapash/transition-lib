@@ -67,6 +67,8 @@ pub struct AuditReport {
     pub app: String,
     pub commit: String,
     pub frontends: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub summary: AuditSummary,
     pub findings: Vec<AuditFinding>,
 }
@@ -161,7 +163,7 @@ pub fn audit_library(lib: &TransitionLibrary) -> AuditReport {
             let unguarded = branch.guards.is_empty();
             let mut deleted_targets: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
-            for eff in &branch.effects {
+            for (eff_idx, eff) in branch.effects.iter().enumerate() {
                 if eff.op == EffectOp::UnknownEffect {
                     has_unknown_effect = true;
                     unknown_evidence.extend(eff.evidence.iter().cloned());
@@ -278,8 +280,10 @@ pub fn audit_library(lib: &TransitionLibrary) -> AuditReport {
                 }
 
                 // TLIB003: Non-transactional direct overwrite
+                // Skip temp-file / fd staging writes that are followed by an atomic rename in the same branch.
                 if eff.op == EffectOp::Update
                     && eff.timing.atomicity == Some(Atomicity::NonTransactionalSideEffect)
+                    && !is_staged_temp_write_before_atomic_rename(&branch.effects, eff_idx, eff)
                 {
                     push_unique(AuditFinding {
                         rule_id: "TLIB003".into(),
@@ -515,6 +519,7 @@ pub fn audit_library(lib: &TransitionLibrary) -> AuditReport {
         app: lib.app.clone(),
         commit: lib.commit.clone(),
         frontends: lib.frontends.clone(),
+        warnings: lib.coverage_warnings(),
         summary,
         findings,
     }
@@ -539,6 +544,9 @@ pub fn format_audit_text(report: &AuditReport) -> String {
         report.summary.info,
         report.summary.shared_state_hotspots
     ));
+    for warning in &report.warnings {
+        out.push_str(&format!("warning: {warning}\n"));
+    }
     if report.findings.is_empty() {
         out.push_str("No transition audit findings.\n");
         return out;
@@ -610,7 +618,7 @@ pub fn format_audit_sarif(report: &AuditReport) -> Value {
         })
         .collect();
 
-    json!({
+    let mut sarif = json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
         "runs": [
@@ -625,5 +633,75 @@ pub fn format_audit_sarif(report: &AuditReport) -> Value {
                 "results": results
             }
         ]
+    });
+    if !report.warnings.is_empty() {
+        let notifications: Vec<_> = report.warnings.iter().map(|warning| {
+            json!({"level": "warning", "message": {"text": warning}})
+        }).collect();
+        sarif["runs"][0]["invocations"] = json!([{
+            "executionSuccessful": true,
+            "toolExecutionNotifications": notifications
+        }]);
+    }
+    sarif
+}
+
+fn is_staged_temp_write_before_atomic_rename(
+    effects: &[crate::schema::Effect],
+    idx: usize,
+    eff: &crate::schema::Effect,
+) -> bool {
+    if !eff.target.starts_with("fs:") {
+        return false;
+    }
+    let target_lower = eff.target.to_ascii_lowercase();
+    let looks_temp_or_fd = target_lower == "fs:fd"
+        || target_lower.contains("tmp")
+        || target_lower.contains("temp");
+    if !looks_temp_or_fd {
+        return false;
+    }
+    effects[idx + 1..].iter().any(|later| {
+        later.op == EffectOp::Update
+            && later.target.starts_with("fs:")
+            && later.timing.atomicity == Some(Atomicity::Atomic)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{Effect, Reversibility, Scope, Timing};
+
+    fn make_fs_effect(target: &str, atomicity: Atomicity) -> Effect {
+        let mut timing = Timing::immediate();
+        timing.atomicity = Some(atomicity);
+        Effect {
+            op: EffectOp::Update,
+            target: target.into(),
+            reversible: Reversibility::No,
+            timing,
+            evidence: vec!["test.ts:1".into()],
+            scope: Scope::Single,
+            detail: None,
+            expires: None,
+        }
+    }
+
+    #[test]
+    fn staged_temp_write_before_atomic_rename_is_suppressed() {
+        let effects = vec![
+            make_fs_effect("fs:fd", Atomicity::NonTransactionalSideEffect),
+            make_fs_effect("fs:target", Atomicity::Atomic),
+        ];
+        assert!(is_staged_temp_write_before_atomic_rename(&effects, 0, &effects[0]));
+
+        // Direct write without a subsequent atomic rename must still be flagged.
+        let direct = vec![make_fs_effect("fs:config.json", Atomicity::NonTransactionalSideEffect)];
+        assert!(!is_staged_temp_write_before_atomic_rename(&direct, 0, &direct[0]));
+
+        // Temp write without a subsequent atomic rename must still be flagged.
+        let orphan_tmp = vec![make_fs_effect("fs:tmp", Atomicity::NonTransactionalSideEffect)];
+        assert!(!is_staged_temp_write_before_atomic_rename(&orphan_tmp, 0, &orphan_tmp[0]));
+    }
 }

@@ -47,6 +47,8 @@ pub struct TransitionGraph {
     pub app: String,
     pub commit: String,
     pub frontends: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Deterministic coupling / defect score clamped to `0..=100`.
     pub spaghetti_score: u32,
     pub total_actions: usize,
@@ -321,6 +323,7 @@ pub fn build_transition_graph(lib: &TransitionLibrary) -> TransitionGraph {
         app: lib.app.clone(),
         commit: lib.commit.clone(),
         frontends: lib.frontends.clone(),
+        warnings: lib.coverage_warnings(),
         spaghetti_score,
         total_actions: lib.actions.len(),
         total_state_nodes,
@@ -359,6 +362,9 @@ fn escape_dot_string(s: &str) -> String {
 pub fn format_graph_mermaid(g: &TransitionGraph) -> String {
     let mut out = String::new();
     out.push_str("flowchart LR\n");
+    for warning in &g.warnings {
+        out.push_str(&format!("  %% warning: {warning}\n"));
+    }
     out.push_str("  classDef state fill:#151C2C,stroke:#334155,color:#F8FAFC\n");
     out.push_str("  classDef hub fill:#1F121A,stroke:#F43F5E,color:#F8FAFC\n");
     out.push_str("  classDef action fill:#0B0F17,stroke:#22D3EE,color:#22D3EE\n");
@@ -424,6 +430,9 @@ pub fn format_graph_mermaid(g: &TransitionGraph) -> String {
 pub fn format_graph_dot(g: &TransitionGraph) -> String {
     let mut out = String::new();
     out.push_str("digraph TransState {\n");
+    for warning in &g.warnings {
+        out.push_str(&format!("  // warning: {warning}\n"));
+    }
     out.push_str("  rankdir=LR;\n");
     out.push_str("  graph [bgcolor=\"#0B0F17\", fontcolor=\"#F8FAFC\", label=\"");
     out.push_str(&escape_dot_string(&format!(

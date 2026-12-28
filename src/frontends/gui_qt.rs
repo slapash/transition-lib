@@ -12,13 +12,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::frontend::LanguageFrontend;
+use crate::frontend::{LanguageFrontend, default_sources, lower_default};
 use crate::frontends::gui_common::{
-    bool_guard_exit, clean_mnemonic_label, collect_gui_files, confirm_dialog_guard,
+    bool_guard_exit, clean_mnemonic_label, gui_candidates, with_extensions, confirm_dialog_guard,
     effect_clipboard_write, effect_dbus_call, effect_deferred_worker, effect_fs_delete,
     effect_fs_trash, effect_fs_write, effect_settings_write, effect_subprocess, effect_ui_notify,
     effect_ui_state, effect_unknown, extract_brace_body, extract_python_indent_body,
@@ -76,9 +76,22 @@ impl LanguageFrontend for GuiQtFrontend {
         "qt-gui"
     }
 
-    fn supports(&self, repo_root: &Path) -> bool {
+    fn source_candidates(&self, repo_root: &Path) -> Vec<PathBuf> {
+        let exts = [UI_EXTS, QML_EXTS, CPP_EXTS, PY_EXTS].concat();
+        gui_candidates(repo_root, &exts)
+    }
+
+    fn supports(&self, root: &Path) -> bool {
+        self.supports_sources(root, &default_sources(self.source_candidates(root)))
+    }
+
+    fn lower(&self, root: &Path) -> Result<IrProgram, String> {
+        lower_default(self, root)
+    }
+
+    fn supports_sources(&self, _repo_root: &Path, files: &[PathBuf]) -> bool {
         // 1. Qt Designer .ui XML (must be <ui ...>, NOT GTK <interface>)
-        for path in collect_gui_files(repo_root, UI_EXTS) {
+        for path in with_extensions(files, UI_EXTS) {
             if let Ok(raw) = fs::read_to_string(&path)
                 && is_qt_designer_ui(&raw)
             {
@@ -86,7 +99,7 @@ impl LanguageFrontend for GuiQtFrontend {
             }
         }
         // 2. QML files importing QtQuick or QtWidgets
-        for path in collect_gui_files(repo_root, QML_EXTS) {
+        for path in with_extensions(files, QML_EXTS) {
             if let Ok(raw) = fs::read_to_string(&path)
                 && is_qt_qml(&raw)
             {
@@ -94,7 +107,7 @@ impl LanguageFrontend for GuiQtFrontend {
             }
         }
         // 3. C++ Qt headers / Q_OBJECT (outside comments & strings)
-        for path in collect_gui_files(repo_root, CPP_EXTS) {
+        for path in with_extensions(files, CPP_EXTS) {
             if let Ok(raw) = fs::read_to_string(&path)
                 && is_qt_cpp(&raw)
             {
@@ -102,7 +115,7 @@ impl LanguageFrontend for GuiQtFrontend {
             }
         }
         // 4. Python PySide6/PySide2/PyQt6/PyQt5 imports (outside comments & strings)
-        for path in collect_gui_files(repo_root, PY_EXTS) {
+        for path in with_extensions(files, PY_EXTS) {
             if let Ok(raw) = fs::read_to_string(&path)
                 && is_qt_python(&raw)
             {
@@ -112,11 +125,11 @@ impl LanguageFrontend for GuiQtFrontend {
         false
     }
 
-    fn lower(&self, repo_root: &Path) -> Result<IrProgram, String> {
-        let ui_files = collect_gui_files(repo_root, UI_EXTS);
-        let qml_files = collect_gui_files(repo_root, QML_EXTS);
-        let cpp_files = collect_gui_files(repo_root, CPP_EXTS);
-        let py_files = collect_gui_files(repo_root, PY_EXTS);
+    fn lower_sources(&self, repo_root: &Path, files: &[PathBuf]) -> Result<IrProgram, String> {
+        let ui_files = with_extensions(files, UI_EXTS);
+        let qml_files = with_extensions(files, QML_EXTS);
+        let cpp_files = with_extensions(files, CPP_EXTS);
+        let py_files = with_extensions(files, PY_EXTS);
 
         let mut ir = IrProgram {
             entries: BTreeMap::new(),
